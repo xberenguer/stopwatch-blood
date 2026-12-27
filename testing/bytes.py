@@ -1,4 +1,4 @@
-"""Compare the two in-page byte streams and standalone viewer with the build."""
+"""Compare the annotated and raw firmware listings and standalone viewer with the build."""
 from pathlib import Path
 import base64
 import json
@@ -20,17 +20,19 @@ def stream(rows):
 image = Path(sys.argv[1]).read_bytes()
 upstream = Path(sys.argv[2])
 root = Path(__file__).resolve().parents[1]
-page = (root/'README.md').read_text()
 docs = root/'docs'
+firmware = docs/'firmware'
+sections = sorted(firmware.glob('0[1-5]-*.md'))
+require([p.name[:2] for p in sections] == ['01', '02', '03', '04', '05'], 'Expected five listing sections')
 raw = (docs/'firmware.hex.txt').read_text().splitlines()
 require(len(raw) == 714, 'Expected 714 hex rows')
 require(stream((line[:8], line[10:58]) for line in raw) == image, 'Hex dump mismatch')
-hexdump = page.split('Browse all 714 rows', 1)[1].split('How the source mapping was verified', 1)[0]
+hexdump = (firmware/'06-hex.md').read_text()
 in_page = re.findall(r'(?m)^[A-F0-9]{8}  .*$', hexdump)
-require(raw == in_page, 'README dump differs from docs')
-listed = page.split('<summary><code>0000–001F</code>', 1)[1].split('### Raw hex', 1)[0]
+require(raw[:4] + raw == in_page, 'Hex preview or full dump differs from docs')
+listed = '\n'.join(section.read_text() for section in sections)
 rows = re.findall(r'(?m)^([0-9A-F]{4})  ([0-9A-F]{2}(?: [0-9A-F]{2})*)  ', listed)
-require(stream(rows) == image, 'Annotated README bytes differ from the release')
+require(stream(rows) == image, 'Annotated instruction bytes differ from the release')
 masks = (root/'source/standard/masks.bin').read_bytes()
 require(len(masks) == 824 and masks == image[32:856], 'Packed font mismatch')
 html = (docs/'firmware-explorer.html').read_text()
@@ -68,5 +70,5 @@ ranges.sort()
 require(all(a[1] <= b[0] for a,b in zip(ranges,ranges[1:])), 'Overlapping Rust assets')
 total = sum(b-a for a,b in ranges)
 require((len(original),total)==(182256,47259),'Rust reference size mismatch')
-print(f'Rebuilt {len(image):,} bytes match both README views, the raw dump and all {off:,} inspector bytes.')
+print(f'Rebuilt {len(image):,} bytes match both firmware listings, the raw dump and all {off:,} inspector bytes.')
 print(f'Original Rust {len(original):,} bytes with {total:,} font bytes. Blood stores {len(masks)} font bytes.')

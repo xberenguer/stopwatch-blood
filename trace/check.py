@@ -98,8 +98,9 @@ def listings():
     summary = re.compile(r'^<summary><code>([0-9A-F]{4})–([0-9A-F]{4})</code> [^\n]*?'
                          r'<strong>(\w+)</strong> [^\n]*?</summary>\n\n'
                          r'([^\n]+ · \d+ instructions)\n\n```\n(.*?)\n```', re.M | re.S)
-    readme = (ROOT / 'README.md').read_text()
-    small = summary.findall(readme)
+    small = []
+    for path in sorted((ROOT / 'docs/firmware').glob('0[1-5]-*.md')):
+        small.extend(summary.findall(path.read_text()))
     large = []
     for name in SECTIONS:
         text = (ROOT / f'docs/listing/{name}.md').read_text()
@@ -171,18 +172,18 @@ def verify(trace, symbols, sources, offset, code, entry):
             asm_lines.append(f'.space {n},0')
         done += count
         pad += n
-        assert link == f"[{filename.replace('/src/', '/')} · L{line}]({src}#L{line}) · {count} instructions", name
+        assert link == f"[{filename.replace('/src/', '/')} · L{line}](../../{src}#L{line}) · {count} instructions", name
         assert detail == (f'[{filename} · line {line}](../../{src}#L{line}) · '
                           f'{pc-start} instruction bytes · {n} alignment bytes'), name
         # Prose explaining instructions is intentionally outside this test.
         actual_a = [s.split('  | ', 1)[0] if not s.startswith('L') else s for s in compact.splitlines() if s]
         actual_b = [s[:45].rstrip() if re.match('[A-F0-9]{4}  ', s) else s for s in listing.splitlines() if s]
-        for where, expected, actual in [('README', a, actual_a), ('listing', b, actual_b)]:
+        for where, expected, actual in [('compact listing', a, actual_a), ('listing', b, actual_b)]:
             assert len(expected) == len(actual), (name, where, len(expected), len(actual))
             for want, got in zip(expected, actual):
                 assert want == got, (name, where, want, got)
     assert (done, len(code)-entry-pad, pad) == (3840, 9893, 99)
-    print('README and listings match 68 functions, 3,840 source locations, 9,893 instruction bytes and 99 alignment bytes.')
+    print('Both listings match 68 functions, 3,840 source locations, 9,893 instruction bytes and 99 alignment bytes.')
     viewer = ROOT / 'docs/firmware-explorer.html'
     if viewer.exists():
         payload, = re.findall(r'<script type="application/json" id="payload">(.*?)</script>',
