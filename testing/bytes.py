@@ -44,6 +44,19 @@ for rec in data['records']:
     require(0 < rec['line'] <= len(data['files'][rec['src']]), 'Invalid source location')
     off += rec['n']
 require(len(data['records']) == 4623 and off == len(image), 'Incomplete viewer')
+code = [r for r in data['records'] if r['kind'] == 'code']
+sources = {r['src'] for r in code}
+require(len(code) == 3840 and sum(r['n'] for r in code) == 9893, 'Watch instruction totals changed')
+require(len(sources) == 9 and all(s.startswith('source/') and s.endswith('.blood') for s in sources),
+        'Expected nine Blood source files for watch instructions')
+functions = {r['fn'] for r in code}
+require(len(functions) == 68 and functions == set(data['functions']), 'Watch function set changed')
+# The original QEMU record predates the comparative reports. Its recorded
+# outputs must still agree with the pinned values used by the CPU harness.
+historical = json.loads((docs/'checks.json').read_text())
+expected = json.loads((root/'testing/expected.json').read_text())
+for field, value in expected.items():
+    require(historical.get(field) == value, f'Historical QEMU report differs for {field}')
 original = (upstream/'bin/stopwatch-app.bin').read_bytes()
 ranges = []
 for name in ['large', 'label', 'small', 'compact', 'battery']:

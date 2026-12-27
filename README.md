@@ -1,6 +1,6 @@
 # Stopwatch in Blood
 
-**A compiler, a firmware packager and a USB programmer, all written in [Blood](https://blood-lang.org/).** Follow one button press from a line of source to eight bytes of Xtensa machine code, then explore the other 11,416 bytes that make up the watch.
+**A compiler, a firmware packager and a USB programmer, all written in [Blood](https://blood-lang.org/).** Follow [one read of both button pins](#from-a-blood-line-to-eight-bytes) from a line of source to eight bytes of Xtensa machine code, then explore the other 11,416 bytes in the watch image.
 
 The working example is a two-button stopwatch for the round Waveshare ESP32-S3-Touch-AMOLED-1.75C. It boots directly from the chip’s factory ROM. Its complete **11,424-byte** image includes the rounded typeface, display and battery drivers, timing logic and light sleep.
 
@@ -8,15 +8,17 @@ The working example is a two-button stopwatch for the round Waveshare ESP32-S3-T
 
 ![The Blood renderer animates a recorded lap, a timer with hours and a simulated battery reading on three round charcoal-backed displays](docs/states.gif)
 
-*The watch renderer in motion. Left to right, a lap pauses at 01:23.47, the timer runs past twelve hours, and a long press reveals a simulated 63% battery level.*
+*The watch renderer in motion. Left to right, the stopwatch pauses at 01:23.47 with a 01:14.32 lap, the timer runs past twelve hours, and a long press reveals a simulated 63% battery level.* [View still frames](docs/preview.png)
 
 ## From Blood to the watch
 
 ### Is the firmware 100% Blood?
 
-**Yes. All 68 functions in the Blood watch image come from nine Blood files.** The [separate Rust benchmark](#blood-vs-rust), host tests and HTML viewer live outside this image. The [parser’s input list](native/src/parse.blood#L575-L595) names the seven packages. The first instruction after the ROM handoff, every register access and every pixel the watch draws come from Blood source. The watch links no hand-written assembly, C, Rust, operating system, C library or vendor SDK.
+**Yes. All 68 functions in the 11,424-byte firmware come from nine Blood source files.** That includes the first instruction after the chip’s factory ROM hands over control, every hardware register access and every pixel the watch draws. The firmware links no hand-written assembly, C, Rust, operating system, C library or vendor SDK.
 
-This distinction matters for a language experiment. A project can use Blood to describe a user interface while relying on another language to initialize the display. Here Blood also configures the pins, programs the SPI controller and sends the pixels. If an SPI transfer times out, the [panel driver](source/firmware/panel/src/panel.blood#L226-L253) can replay that region by driving the pins directly.
+The [3,840 Xtensa instructions](#firmware-explorer) take **9,893 bytes**. The remaining **1,531 bytes** hold the rounded typeface (824), redraw tables (20), constants (504), alignment (99) and ESP image framing (84). The factory ROM is already on the chip. The [Rust comparison](#blood-vs-rust), host tests and HTML viewer stay outside those 11,424 bytes.
+
+The [parser’s input list](native/src/parse.blood#L575-L595) names the seven packages. Follow a pixel through them and you can see how far Blood reaches. Blood configures the pins, programs the SPI controller and sends pixels to the display. If a transfer times out, the [panel driver](source/firmware/panel/src/panel.blood#L226-L253) can replay that region by driving the pins directly.
 
 ### How does Blood build its own target?
 
@@ -45,7 +47,7 @@ One compiler handles parsing through linking. The table follows the order in whi
 
 The firmware runs from SRAM. The source files, ELF metadata, symbol map, compiler and USB utility stay on the computer.
 
-**Who writes to flash?** The [Blood USB programmer](flash/src/program.blood#L9) checks the target and the existing installation. It sends twelve 1,024-byte packets to Espressif’s ROM and checks the result by readback. The ROM performs the flash operation. At reset it loads 844 bytes of data and 10,496 bytes of instruction memory, then hands control to the watch.
+**Who writes to flash?** The [Blood USB programmer](flash/src/program.blood#L9) checks the target and the existing installation. It sends twelve blocks of 1,024 data bytes to Espressif’s ROM and checks the result by readback. Each block also carries 16 bytes of command fields before protocol framing. The ROM performs the flash operation. At reset it loads 844 bytes of data and 10,496 bytes of instruction memory, then hands control to the watch.
 
 **Board support.** This is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the usual bootloader at offset zero. The USB tool supports upgrades on previously verified installations only. A new board requires a separate provisioning procedure. All the [verification steps](#reproduce-the-results) run without a board.
 
@@ -97,7 +99,7 @@ Rust uses **12.89% fewer image bytes** in this pair. Its instruction segment sav
 <details>
 <summary><strong>How closely do the two direct-boot builds agree?</strong></summary>
 
-Both passed the same four [emulated CPU tests](testing/README.md). The controls matched 4,188 samples from the original Rust library. The renderer checks covered 4,022 strip selections, 47,259 decoded bytes, 41 rounded reference frames and 1,638 partial updates. The original raster artwork and the custom rounded face are distinct references.
+Both passed the same four [emulated CPU tests](testing/README.md). The controls matched 4,188 samples from the original Rust library. The renderer checks covered 4,022 strip selections, 47,259 decoded bytes and 41 full frames. The host reconstructed those frames from 1,638 rectangles, including seven full redraws. It used the expected update modes and strip model. This replay cannot test the watch’s physical display driver. The original raster artwork and the custom rounded face are distinct references.
 
 The Linux emulator maps instruction memory at a different address. Its adapter adjusts 40 Rust function pointers identified by relocation records. The Blood build needs no adjustments. Both keep their original instruction bytes. Compare the [Blood report](docs/blood-cpu.json) and [Rust report](docs/rust-cpu.json).
 
@@ -133,7 +135,7 @@ The [original Rust renderer](https://github.com/xberenguer/stopwatch/blob/4c846a
 
 The [renderer](source/firmware/roundtiles/src/main.blood#L59-L75) chooses strips 21 through 24. Each transfer covers 102 × 16 pixels. The display rotates the controller coordinates by a quarter turn relative to the upright watch. In this slowed replay, **926 pixel values change**. Sending those four rectangles also transfers 5,602 unchanged pixels, for a total of **13,056 pixel bytes** before commands.
 
-The original [Rust display driver](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/panel.rs#L64-L113) also skips unchanged bands and polls buttons during transfers. The buffer comparison establishes a memory saving. The animation illustrates one Blood update without measuring physical bus speed.
+The original [Rust display driver](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/panel.rs#L64-L113) also skips unchanged bands and polls buttons during transfers. The buffer comparison establishes a memory saving. A [separate replay](testing/README.md#replay-one-digit-change) feeds button samples to each compiled implementation, checks which strips it selects and counts the changed pixels in two rendered frames. The animation illustrates the result. Physical bus speed remains unmeasured.
 
 <details>
 <summary><strong>Decode the strip selection table</strong></summary>
@@ -153,7 +155,7 @@ If `01:23.45` becomes `01:23.47`, only the last digit changes. The [renderer](so
 let codes:[u8]=if n==11 { "DF I, OQ TV" } else { "dg kn ru" }
 ```
 
-For the shorter time format, the last entry is `u`, or `0x75`. Its low five bits give strip 21 and its high bits give a count of four. The [display loop](source/firmware/release/src/main.blood#L137-L156) can send four 102 × 16 regions, a total of **13,056 pixel bytes** before bus commands. The loop checks the buttons between strips.
+For the shorter time format, the last entry is `u`, or `0x75`. Its low five bits give strip 21. The high three bits store the count minus one, so the value 3 selects four strips. The [display loop](source/firmware/release/src/main.blood#L137-L156) can send four 102 × 16 regions, a total of **13,056 pixel bytes** before bus commands. The loop checks the buttons between strips.
 
 The display buffer is only part of working memory. Blood also reserves 47,259 bytes for the decoded font masks, along with state, scratch space and stack. Decoding the font adds startup work.
 
@@ -267,7 +269,7 @@ pub fn buttons() -> u32 needs { Reg } {
 }
 ```
 
-[`needs { Reg }`](source/firmware/io/src/io.blood#L5-L15) declares the register service. The name `@c_fn` specifies an interface for calling the function. The implementation is Blood. The [watch compiler](native/src/lower.blood#L391-L394) lowers the read to a direct memory operation.
+[`pub extern service Reg`](source/firmware/io/src/io.blood#L5-L15) declares the register service. `needs { Reg }` tells the reader that `buttons` depends on it. This [specialized parser](native/src/parse.blood#L449-L452) accepts the clause without enforcing effects. It uses `@c_fn` to name the exported symbol. The [compiler](native/src/lower.blood#L391-L394) recognizes `read32` and emits a direct memory read. No C function runs here.
 
 One button reads high when pressed. The other reads low. The function packs both results into two bits, returning `1` for the large button, `2` for the small button and `3` when both are down.
 
@@ -483,7 +485,7 @@ offset   bytes       instruction                effect
 </details>
 
 <details>
-<summary><code>0000–001F</code> &nbsp; <strong>Image header and first RAM segment</strong> &nbsp; · &nbsp; 32 B</summary>
+<summary><code>0000–001F</code> &nbsp; <strong>Image header and first segment descriptor</strong> &nbsp; · &nbsp; 32 B</summary>
 
 ```
 0000  E9           ESP image signature · The ROM checks for 0xE9 at the start of a bootable image.
@@ -9243,15 +9245,17 @@ The [ELF writer](native/src/write_elf.blood) records two loadable segments. The 
 
 ## Reproduce the results
 
-From a fresh checkout, run the complete firmware check with one command.
+Use a fresh checkout of [`main`](https://github.com/xberenguer/stopwatch-blood/tree/main). The v1.0.0 archive contains the same watch firmware but predates the verification suite, the matched Rust comparison and the [USB programmer fixes](flash/README.md#usb-verification-and-recovery).
+
+Run the firmware checks from the repository root.
 
 ```sh
 ./verify
 ```
 
-To rebuild both direct-boot implementations, set `ESP_RUSTC` to the Xtensa Rust compiler and run **`./verify --compare`**. This checks the same four routines in both ELFs and generates [comparison.json](docs/comparison.json). See the [matched build requirements](rust/README.md) and [desktop test instructions](desktop/README.md).
+To rebuild both direct-boot implementations, set `ESP_RUSTC` to the Xtensa Rust compiler and run **`./verify --compare`**. This runs the same four routines from both ELFs. It compares both CPU reports and `comparison.json` in the output directory byte for byte with the [published results](docs/comparison.json). See the [matched build requirements](rust/README.md) and [desktop test instructions](desktop/README.md).
 
-Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, a host Rust compiler with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
+Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, host Rust 1.88+ with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
 
 By default the script fetches a temporary copy of the original Rust repository and checks out its pinned inputs at `4c846ae`. For a fully offline run, pass `./verify --reference /path/to/stopwatch` with that checkout already present. Use `--out` to name a fresh results directory. Otherwise the script writes a verified build, symbol map, ELF, checksums and a JSON report under `build/`.
 
@@ -9259,10 +9263,10 @@ By default the script fetches a temporary copy of the original Rust repository a
 <summary><strong>What does a passing run establish?</strong></summary>
 
 1. The script checks the original inputs, builds the Blood tools and regenerates the 824-byte typeface. The rebuilt image, ELF and map must match their published SHA-256 values.
-2. It compares two copies of the image reconstructed from this page against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records.
-3. It runs the button, compiler, font and packager tests, then simulates programming and rollback over local sockets.
+2. It compares two copies of the image reconstructed from this page against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records and keyboard navigation in the hex grid.
+3. It runs the button, compiler, font and packager tests, builds the USB programmer, then simulates programming and rollback over local sockets. The test requires exactly one reboot request after a successful write and none on failure.
 4. A [traced build](trace/README.md) checks the source locations of 3,840 instructions in both listings and the viewer. The GNU assembler independently reproduces the instruction and alignment bytes.
-5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The test also reconstructs the display using only partial transfers.
+5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The host replays 1,638 rectangles from the expected display model. A separate check runs the illustrated digit change through the compiled selector and renderer. The generated Blood CPU report must match the [published report](docs/blood-cpu.json).
 
 Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. The cross-tool prefix includes the trailing hyphen, for example `xtensa-esp32s3-elf-`. The C and assembly adapters in `testing/` run only in the emulator. They never enter the watch image. The checker exits on the first failed command.
 
@@ -9276,14 +9280,14 @@ Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. 
 | Flash footprint | Three 4 KiB sectors, including 864 bytes left erased |
 | Build on ARM64 Linux | 6.333 seconds, largest process 203.5 MiB peak RSS |
 | Tool and example tests | 3 button examples, 4 font tests, 6 compiler tests and 6 packager tests passed |
-| USB simulator | 167 simulated runs and 10 boundary checks passed |
+| USB simulator | 176 simulated runs and 10 boundary checks passed |
 | Controls | 4,188 samples matched the Rust reference |
 | Drawing | 4,022 strip selections, 47,259 decoded font bytes and 41 full frames matched the rounded Blood reference |
-| Watch on USB power | Flash readback passed and two restarts reached `0x403801f8` |
+| Watch on USB power | Flash readback passed. The ROM printed `entry 0x403801f8` on two restarts |
 
 The build measurement covers one single-core run in a RAM-backed workspace after the driver was built. It includes building the host utilities. The watch compiler emits Xtensa code without an external target assembler, linker or LLVM backend. The host compiler, Linux and libc remain external.
 
-[QEMU results](docs/checks.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The screenshots are emulated. These checks do not measure physical button feel, actual panel output, battery-only operation, cold startup, clock drift or current draw.
+The ROM message identifies the intended entry address. It cannot establish what ran after the handoff. The [QEMU results](docs/blood-cpu.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The screenshots are emulated. These checks do not measure physical button feel, actual panel output, battery-only operation, cold startup, clock drift or current draw.
 
 The firmware is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the bootloader at offset zero. **Do not write it to an OTA slot or use it as a factory installer.** The [USB utility](flash/README.md) requires an existing verified installation and a device-specific profile.
 
@@ -9372,10 +9376,10 @@ S3_TEST_DIR="$work/sim" "$work/check"
 )
 ```
 
-The expected result is 167 simulated runs and 10 boundary checks. The 11,504-byte [rollback fixture](flash/tests/rollback.bin) is a reference firmware file. It contains no device backup.
+The expected result is 176 simulated runs and 10 boundary checks. The 11,504-byte [rollback fixture](flash/tests/rollback.bin) is a reference firmware file. It contains no device backup.
 
 ## Files
 
-The [firmware explorer](#firmware-explorer) and [raw hex](#raw-hex) above work directly on this page. The [release page](https://github.com/xberenguer/stopwatch-blood/releases/tag/v1.0.0) also offers a playable stopwatch and a searchable byte viewer as optional offline HTML files, alongside the firmware, source archive and checksums.
+The [firmware explorer](#firmware-explorer) and [raw hex](#raw-hex) above work directly on this page. The [release page](https://github.com/xberenguer/stopwatch-blood/releases/tag/v1.0.0) also offers a playable stopwatch and a searchable byte viewer as optional offline HTML files, alongside the firmware, original source archive and checksums. Use [main](https://github.com/xberenguer/stopwatch-blood/tree/main) for the current USB programmer, tests and comparisons.
 
 [Source and attribution](THIRD_PARTY.md) · [Annotated listing](docs/bytes.md) · [Back to the watch](#stopwatch-in-blood)

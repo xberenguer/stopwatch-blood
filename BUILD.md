@@ -4,15 +4,17 @@ Use ARM64 Linux with [Blood 0.0.22](https://github.com/anomalyco/blood/releases/
 
 ## Reproduce the results
 
-From a fresh checkout, run the complete firmware check with one command.
+Use a fresh checkout of [`main`](https://github.com/xberenguer/stopwatch-blood/tree/main). The v1.0.0 archive contains the same watch firmware but predates the verification suite, the matched Rust comparison and the [USB programmer fixes](flash/README.md#usb-verification-and-recovery).
+
+Run the firmware checks from the repository root.
 
 ```sh
 ./verify
 ```
 
-To rebuild both direct-boot implementations, set `ESP_RUSTC` to the Xtensa Rust compiler and run **`./verify --compare`**. This checks the same four routines in both ELFs and generates [comparison.json](docs/comparison.json). See the [matched build requirements](rust/README.md) and [desktop test instructions](desktop/README.md).
+To rebuild both direct-boot implementations, set `ESP_RUSTC` to the Xtensa Rust compiler and run **`./verify --compare`**. This runs the same four routines from both ELFs. It compares both CPU reports and `comparison.json` in the output directory byte for byte with the [published results](docs/comparison.json). See the [matched build requirements](rust/README.md) and [desktop test instructions](desktop/README.md).
 
-Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, a host Rust compiler with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
+Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, host Rust 1.88+ with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
 
 By default the script fetches a temporary copy of the original Rust repository and checks out its pinned inputs at `4c846ae`. For a fully offline run, pass `./verify --reference /path/to/stopwatch` with that checkout already present. Use `--out` to name a fresh results directory. Otherwise the script writes a verified build, symbol map, ELF, checksums and a JSON report under `build/`.
 
@@ -20,10 +22,10 @@ By default the script fetches a temporary copy of the original Rust repository a
 <summary><strong>What does a passing run establish?</strong></summary>
 
 1. The script checks the original inputs, builds the Blood tools and regenerates the 824-byte typeface. The rebuilt image, ELF and map must match their published SHA-256 values.
-2. It compares two copies of the image reconstructed from the README against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records.
-3. It runs the button, compiler, font and packager tests, then simulates programming and rollback over local sockets.
+2. It compares two copies of the image reconstructed from the README against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records and keyboard navigation in the hex grid.
+3. It runs the button, compiler, font and packager tests, builds the USB programmer, then simulates programming and rollback over local sockets. The test requires exactly one reboot request after a successful write and none on failure.
 4. A [traced build](trace/README.md) checks the source locations of 3,840 instructions in both listings and the viewer. The GNU assembler independently reproduces the instruction and alignment bytes.
-5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The test also reconstructs the display using only partial transfers.
+5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The host replays 1,638 rectangles from the expected display model. A separate check runs the illustrated digit change through the compiled selector and renderer. The generated Blood CPU report must match the [published report](docs/blood-cpu.json).
 
 Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. The cross-tool prefix includes the trailing hyphen, for example `xtensa-esp32s3-elf-`. The C and assembly adapters in `testing/` run only in the emulator. They never enter the watch image. The checker exits on the first failed command.
 
@@ -100,10 +102,10 @@ Each block stops at the first failing command and returns a nonzero status. The 
 | Build on ARM64 Linux | 6.333 seconds, largest process 203.5 MiB peak RSS |
 | Controls | 4,188 samples matched the Rust reference |
 | Drawing | 4,022 strip selections, 47,259 decoded font bytes and 41 full frames matched the rounded Blood reference |
-| Watch on USB power | Flash readback passed and two restarts reached `0x403801f8` |
+| Watch on USB power | Flash readback passed. The ROM printed `entry 0x403801f8` on two restarts |
 
 The build measurement covers one single-core run in a RAM-backed workspace after the driver was built. It includes building the host utilities. The watch compiler emits Xtensa code without an external target assembler, linker or LLVM backend. The host compiler, Linux and libc remain external.
 
-[QEMU results](docs/checks.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The screenshots are emulated. These checks do not measure physical button feel, actual panel output, battery-only operation, cold startup, clock drift or current draw.
+The ROM message identifies the intended entry address. It cannot establish what ran after the handoff. The [QEMU results](docs/blood-cpu.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The screenshots are emulated. These checks do not measure physical button feel, actual panel output, battery-only operation, cold startup, clock drift or current draw.
 
 The firmware is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the bootloader at offset zero. **Do not write it to an OTA slot or use it as a factory installer.** The [USB utility](flash/README.md) requires an existing verified installation and a device-specific profile.

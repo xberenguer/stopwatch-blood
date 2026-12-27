@@ -27,8 +27,8 @@ def inspect(name, file):
         block = data[pos:pos+n]
         check(start==addr and n==report[label+'_bytes'] and len(block)==n, f'{name} {label}')
         key=label+'_sha256'
-        if key in report:
-            check(report[key]==digest(block),f'{name} {label} differs from emulator input')
+        check(key in report, f'{name} report missing {key}')
+        check(report[key]==digest(block), f'{name} {label} differs from the linked ELF')
         pos += n
         segments[label] = n
     check(digest(data[32:856])==report['packed_sha256'],f'{name} face')

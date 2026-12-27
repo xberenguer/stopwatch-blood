@@ -60,6 +60,10 @@ for unit in "$work/watch" font native package; do
   (cd "$unit" && "$BLOOD" --db "$work/db" test)
   rm -rf -- "$work/db"
 done
+# Compile the actual USB utility as well as the socket-only simulator.
+# The utility is never executed by this script.
+(cd flash && "$BLOOD" --db "$work/db" build --release --opt z -o "$work/s3-flash")
+rm -rf -- "$work/db"
 mkdir -p "$work/sim/src"
 cp flash/tests/package.blood "$work/sim/"
 cp flash/tests/main.blood flash/src/{image,sha256,check,program}.blood "$work/sim/src/"
@@ -71,6 +75,13 @@ rm -rf -- "$work/db"
 python3 -B trace/check.py "$work/release.bin.elf" "$work/release.bin.map" --gnu-prefix "$XTENSA_PREFIX"
 python3 -B testing/check.py "$work/release.bin.elf" --map "$work/release.bin.map" \
   --reference "$ref" --out "$work/blood-cpu.json"
+check_report() {
+  if ! cmp "docs/$1" "$work/$1"; then
+    echo "Published docs/$1 differs from the freshly generated report." >&2
+    exit 1
+  fi
+}
+check_report blood-cpu.json
 outputs=(release.bin release.bin.elf release.bin.map blood-cpu.json)
 if (( compare )); then
   : "${ESP_RUSTC:?Set ESP_RUSTC to the Espressif rustc executable for the matched target}"
@@ -81,6 +92,8 @@ if (( compare )); then
   (cd "$work" && sha256sum -c "$root/rust/release.sha256")
   python3 -B testing/check.py --rust "$work/rust.elf" --reference "$ref" --out "$work/rust-cpu.json"
   python3 -B testing/compare.py "$work" "$ref" > "$work/comparison.json"
+  check_report rust-cpu.json
+  check_report comparison.json
   cat "$work/comparison.json"
   outputs+=(rust.bin rust.elf rust-cpu.json comparison.json)
 fi

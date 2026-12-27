@@ -1,5 +1,18 @@
 namespace flash
 
+// Validate all four fields before opening a port, including the first
+// 32 KiB value that is only comparable with the rollback image in place.
+fn profile_ok(profile:[str])->bool {
+    if profile.len()!=5 || profile[0].is_empty() {return false}
+    for i in 1..5u64 {
+        if profile[i].len()!=32 {return false}
+        for c in std.bytes.of_str(profile[i]) {
+            if !((c>='0' && c<='9') || (c>='a' && c<='f')) {return false}
+        }
+    }
+    true
+}
+
 fn digest_ok(fd:i32, addr:u32, count:u32, expected:str) -> bool needs { std.os.Libc, std.sys.Clock } {
     if expected.len()!=32 {return false}
     let req=std.bytes.Bytes.with_capacity(16)

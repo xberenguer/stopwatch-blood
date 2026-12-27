@@ -6,7 +6,7 @@
 
 Start at the repository root. Set `REF` to the folder containing the original project's `src`, `tests`, `assets` and `previews` directories at commit `4c846ae567f5aa6c38b00ee2beea99830cd27c75`. The runner checks [16 input hashes](reference.sha256) before and after use. It creates temporary symlinks to those inputs and leaves the checkout unchanged.
 
-Use a local Linux toolchain and an executable scratch directory. The measured system ran AArch64 Linux with glibc, Python 3.14, Blood 0.0.22, rustc 1.100.1, GCC 16.1.1, LLD 23.1.7, GNU binutils 2.46 and SDL 3.4.22. The runner also accepts x86-64 Linux, which has not been measured here. Use Python 3.10 or newer, a Rust compiler with edition 2024 support, `pkg-config`, SDL3 development files, and a linker and glibc that support packed relative relocations. Ensure the installed compilers and their standard libraries are available offline. Set `BLOOD` or `RUSTC` to override the executables on PATH.
+Use a local Linux toolchain and an executable scratch directory. The measured system ran AArch64 Linux with glibc, Python 3.14, Blood 0.0.22, rustc 1.100.1, GCC 16.1.1, LLD 23.1.7, GNU binutils 2.46 and SDL 3.4.22. The runner also accepts x86-64 Linux, which has not been measured here. Use Python 3.10 or newer, Rust 1.88+ with edition 2024 and let chains, `gcc`, `ld.lld`, GNU `ar` and `strip`, `pkg-config`, SDL3 development files, and a linker and glibc that support packed relative relocations. Ensure the installed compilers and their standard libraries are available offline. Set `BLOOD` or `RUSTC` to override the executables on PATH.
 
 ```sh
 REF=/path/to/stopwatch

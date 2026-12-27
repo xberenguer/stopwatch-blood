@@ -6,6 +6,15 @@ fn clean_tail(fd:i32)->bool needs { std.os.Libc, std.sys.Clock } {
     digest_ok(fd,11504,784,"d32e1dffc8a7c7cc82786c2ea1eee516")
 }
 
+// An interrupted erase, a failed write or a bad readback can leave the
+// chip without a bootable image. Never request a reset on those paths.
+fn install_and_reboot(fd:i32,image:[u8],profile:[str],forward:bool) -> bool
+ needs {std.os.Libc,std.sys.Clock,std.sys.Stdio,Port} {
+    if !profile_ok(profile) || !install(fd,image,profile,forward) {return false}
+    reboot(fd)
+    true
+}
+
 fn install(fd:i32,image:[u8],profile:[str],forward:bool) -> bool needs {std.os.Libc,std.sys.Clock,std.sys.Stdio} {
     if forward {
         if !valid_next(image) || !match_watch(fd,profile) || !clean_tail(fd) {return false}

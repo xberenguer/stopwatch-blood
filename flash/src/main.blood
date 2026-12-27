@@ -47,7 +47,7 @@ pub fn main() -> u8 {
         let text=std.sys.Fs.read_text(args[2]) ?? {return 2}
         let profile=text.trim().split("\n")
         let serial=std.sys.Fs.read_text("/sys/class/tty/$name/device/../serial") ?? ""
-        if profile.len()!=5 || serial.trim().is_empty() || profile[0]!=serial.trim() {return 2}
+        if !profile_ok(profile) || serial.trim().is_empty() || profile[0]!=serial.trim() {return 2}
         let image=std.sys.Fs.read(args[3]) ?? {return 2}
         let forward=args[0]=="upgrade"
         let back=args[0]=="rollback"
@@ -71,21 +71,21 @@ pub fn main() -> u8 {
         raw[2]=0x18b2
         if Port.control(fd,0x5402,mut raw)!=0 {return 1}
         defer {let _=Port.control(fd,0x5402,mut saved)}
-        let reset=true
-        defer {if reset {reboot(fd)}}
         if !loader(fd) || !inspect(fd,profile,back || (native && !forward)) {std.sys.Stdio.eprintln("Device check failed");return 1}
         if args[0]=="ram" && !ram_test(fd,image) {
             std.sys.Stdio.eprintln("No complete RAM diagnostics.")
             return 1
         }
-        if (forward || back) && !install(fd,image,profile,forward) {
-            std.sys.Stdio.eprintln("Transfer or readback failed. Check ROM recovery before removing power.")
-            return 1
+        if forward || back {
+            if !install_and_reboot(fd,image,profile,forward) {
+                std.sys.Stdio.eprintln("Transfer or readback failed. No reboot requested. Check ROM recovery before removing power.")
+                return 1
+            }
+        } else {
+            reboot(fd)
         }
-        reboot(fd)
-        reset=false
         if !at_entry(fd,native) {std.sys.Stdio.eprintln("Boot entry not observed");return 1}
-        std.sys.Stdio.eprintln(if native {"ROM boot reached native entry 0x403801f8"} else {"ROM boot reached release entry 0x40380448"})
+        std.sys.Stdio.eprintln(if native {"ROM reported native entry 0x403801f8"} else {"ROM reported release entry 0x40380448"})
         0
     }
 }

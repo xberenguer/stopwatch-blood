@@ -5,8 +5,16 @@ fn word(b:[u8],i:u64)->u32 {field(b,i)}
 // The only fixture-specific OS primitive is an anonymous local socket pair.
 // It holds the expected request sequence. No production port or transport
 // module belongs in this package, and the script never transmits commands.
-pub extern service Sim {
+pub extern service Port {
     fn pair(family:i32, kind:i32, protocol:i32, @ptr mut fds:[i32]) -> i32 = "socketpair"
+}
+
+// This package substitutes a socket for the real port. Only a successful
+// sequence has a reboot marker before the final sentinel.
+fn reboot(fd:i32) needs { Port, std.os.Libc } {
+    let marker=[0u8;2]
+    let n=std.os.Libc.read(fd,mut marker) ?? 0
+    assert n==1 && marker[0]==0xfd
 }
 
 priv const TIMEOUT:u8 = 1
@@ -96,9 +104,9 @@ fn order(forward:bool,k:u64)->u64 {
 }
 
 fn exercise(forward:bool,image:[u8],profile:[str],count:u64,fault:u8,want:bool)
- -> bool needs { Sim, std.os.Libc } {
+ -> bool needs { Port, std.os.Libc } {
     let fds=[0i32;2]
-    if Sim.pair(1,5|std.os.O_NONBLOCK,0,mut fds)!=0 {return false}
+    if Port.pair(1,5|std.os.O_NONBLOCK,0,mut fds)!=0 {return false}
     let host=fds[0]
     let peer=fds[1]
     defer {std.os.close_quiet(std.os.from_raw(host))}
@@ -116,16 +124,17 @@ fn exercise(forward:bool,image:[u8],profile:[str],count:u64,fault:u8,want:bool)
         }
         if (std.os.Libc.write(peer,record) ?? 0) != record.len().to_i64() {return false}
     }
+    if want && (std.os.Libc.write(peer,[0xfdu8]) ?? 0) != 1 {return false}
     if (std.os.Libc.write(peer,[0xfeu8]) ?? 0) != 1 {return false}
     let ok=provide { std.sys.Stdio.Capture, std.sys.Clock.Test } {
-        install(host,image,profile,forward)
+        install_and_reboot(host,image,profile,forward)
     }
     let finish=[0u8;2]
     let n=std.os.Libc.read(host,mut finish) ?? 0
     ok==want && n==1 && finish[0]==0xfe
 }
 
-fn simulated(forward:bool,image:[u8]) -> u64 needs { Sim, std.os.Libc } {
+fn simulated(forward:bool,image:[u8]) -> u64 needs { Port, std.os.Libc } {
     let profile=["synthetic-identity",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "cccccccccccccccccccccccccccccccc","dddddddddddddddddddddddddddddddd"]
@@ -145,13 +154,19 @@ fn simulated(forward:bool,image:[u8]) -> u64 needs { Sim, std.os.Libc } {
     assert exercise(forward,image[0..image.len()-1],profile,0,0,false)
     assert exercise(forward,image,profile[0..4],0,0,false)
     let bad=["synthetic-identity","short",profile[2].clone(),profile[3].clone(),profile[4].clone()]
-    if forward {assert exercise(forward,image,bad,1,0,false)}
+    assert exercise(forward,image,bad,0,0,false)
+    let invalid="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag"
+    for index in 1..5u64 {
+        let malformed=["synthetic-identity",profile[1].clone(),profile[2].clone(),profile[3].clone(),profile[4].clone()]
+        malformed[index]=invalid.clone()
+        assert exercise(forward,image,malformed,0,0,false)
+    }
     let bins=std.bytes.Bytes.new()
     bins.push_bytes(image)
     let changed=std.bytes.Bytes.into_vec(move bins)
     changed[6000]=changed[6000]^1
     assert exercise(forward,changed,profile,0,0,false)
-    total+(if forward {4u64} else {3})
+    total+8
 }
 
 fn check_bounds() -> u64 {
@@ -181,7 +196,7 @@ fn check_bounds() -> u64 {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Sim } {
+    provide { std.sys.Host, std.os.Libc, Port } {
         let root=std.sys.Env.var("S3_TEST_DIR") ?? "."
         let img=std.sys.Fs.read(std.path.join(root,"release.bin")) ?? {return 2}
         if !valid_image(img) {return 2}

@@ -14,6 +14,8 @@
   },
   "instructions_unchanged": true,
   "adjusted_code_pointers": 0,
+  "iram_sha256": "ea6b4939a77b0abf7c6c05d51e093e04a5f908c07570e8aa49b945fc46232a4c",
+  "dram_sha256": "7c12e1e33294e4da41b3595777c7fbb016dd257e883bc2a38ad29ed54995ebb5",
   "emulator": "Linux user-mode QEMU Xtensa dc233c",
   "scope": "Four exported CPU routines with scripted inputs. No board boot, display I/O or timing.",
   "states": 4188,

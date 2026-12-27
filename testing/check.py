@@ -225,7 +225,9 @@ def adapter(tmp, args, expected):
     require(check[GUEST][pool_bytes:] == seg[IRAM][pool_bytes:], 'Changed instruction bytes')
     info.update(instructions_unchanged=True, adjusted_code_pointers=pointers)
     if args.rust:
-        info.update(literal_bytes=pool_bytes, iram_sha256=sha(seg[IRAM]), dram_sha256=sha(ram))
+        info.update(literal_bytes=pool_bytes)
+    # Hash the original ELF bytes before any emulator-only relocations.
+    info.update(iram_sha256=sha(seg[IRAM]), dram_sha256=sha(seg[DRAM]))
     config = struct.pack('<5I', *(GUEST+names[f]-IRAM for f in FUNCS), int(args.rust))
     return guest, config, info
 
@@ -317,6 +319,45 @@ def verify(args, tmp):
     report['reference_elf_sha256'] = expected['reference_elf_sha256']
     report['round_face_reference'] = 'pinned per-frame and aggregate digests'
     print(f'{len(cases)} rounded frames and {rectangles} replay rectangles matched', file=sys.stderr)
+
+    # Replay the README animation separately from the historical frame stream.
+    # Start at 0.10 s, split at 74.42 s, then sample two ticks 20 ms apart.
+    events = [(0, 0), (100_000, 1), (115_000, 1), (140_000, 0), (155_000, 0),
+              (74_420_000, 2), (74_435_000, 2), (74_460_000, 0), (74_475_000, 0),
+              (83_550_000, 0), (83_570_000, 0)]
+    payload = b''.join(PAIR.pack(*event) for event in events)
+    output = run([(1, len(events), payload)], len(events)*STATE.size)
+    samples = list(STATE.iter_unpack(output))[-2:]
+    match(samples, [(83_450_000, 74_320_000, 1, 1), (83_470_000, 74_320_000, 1, 1)],
+          'README running samples')
+    pair = PAIR.pack(samples[0][0], samples[1][0])
+    shots = b''.join(FRAME.pack(*sample, -1, 0) for sample in samples)
+    raw = run([(3, 1, pair), (2, 1, b''), (4, 2, shots)],
+              U32.size + FONT_BYTES + 2*FRAME_BYTES)
+    bits = U32.unpack_from(raw)[0]
+    match(bits, 0xf << 21, 'README selector for strips 21 through 24')
+    before, after = raw[-2*FRAME_BYTES:-FRAME_BYTES], raw[-FRAME_BYTES:]
+    match(sha(after), next(row[-1] for row in cases if row[0] == 'Lap'), 'README final frame')
+
+    # Apply only the selected 102-column bands in native controller order.
+    # A byte-for-byte match proves no changed pixel lies outside those bands.
+    replay = bytearray(before)
+    transferred = 0
+    for tile in range(30):
+        if bits & (1 << tile):
+            for line in range(tile*16, tile*16+16):
+                start = 2*(466*line + 182)
+                band = after[start:start+2*102]
+                replay[start:start+len(band)] = band
+                transferred += len(band)
+    require(replay == after, 'README tick changed pixels outside the selected regions')
+    # Compare whole RGB565 words. Only equality matters, so either host byte order works.
+    changed = sum(a != b for a, b in zip(memoryview(before).cast('H'), memoryview(after).cast('H')))
+    match(changed, 926, 'README changed pixels')
+    match(transferred//2 - changed, 5602, 'README unchanged pixels transferred')
+    match(transferred, 13056, 'README pixel bytes before commands')
+    print('01:23.45 → 01:23.47 matched strips 21–24, 926 changed and 5,602 unchanged '
+          'pixels in 13,056 bytes', file=sys.stderr)
     return report
 
 

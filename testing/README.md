@@ -46,6 +46,12 @@ The checker pins the SHA-256 of `src/lib.rs`, compiles that unmodified library w
 
 [Input generation](vectors.py) uses integer microseconds and the low two key bits. Records use little-endian integers. Each control output contains elapsed and lap microseconds as two 64-bit words, then lap count and flags as two 32-bit words. Bit zero means running. The remaining bits identify timer, sleep, blackout or battery. [Frame vectors](frames.json) list the label, elapsed time, lap time, lap count, flags, battery percentage, replay mode and expected SHA-256. Modes 0, 1 and 2 update the timer, timer plus labels or whole display. The host reproduces these rectangles independently of the full-frame calls.
 
+### Replay one digit change
+
+Each run also checks the [illustrated update](../README.md#what-changes-when-the-last-digit-ticks) separately from the recorded totals. The guest starts the timer, records a 74.32-second lap and produces running samples at 01:23.45 and 01:23.47. The linked selector must choose exactly strips 21 through 24. Both frames come from the linked renderer. The final frame must match the pinned lap image.
+
+The host copies only the four 102 × 16 rectangles into the older frame and checks that the result equals the entire newer frame. It counts 926 changed RGB565 pixels and 5,602 unchanged ones in those rectangles, totaling 13,056 pixel bytes before commands. The success line goes to standard error. This models the transfer area without running the display driver or measuring bus traffic.
+
 ## Why the test works
 
 GCC builds only [the guest adapter](guest.c) and [its Linux entry point](qemu.S). Linux user-mode Xtensa cannot map instruction RAM at its hardware address. The test places the entire code segment at `0x00380000` instead of `0x40380000`, preserving PC-relative addressing. It checks all instruction bytes and the entire data segment against the input ELF. The packed font remains at `0x3fc98000` and the decoder writes to `0x3fca0000`.
