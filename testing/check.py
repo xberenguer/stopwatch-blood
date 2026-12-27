@@ -275,6 +275,36 @@ def verify(args, tmp):
     report['controls_reference'] = 'upstream source and pinned digest' if oracle else 'pinned digest'
     print(f'{states} button samples matched ({report["controls_reference"]})', file=sys.stderr)
 
+    # Each diagnostic logged seven presses. Replay both timelines through
+    # each release so that the choice of language and of inputs vary separately.
+    traces = json.loads((HERE/'board/events.json').read_text())
+    schedule = (505000, 2040000, 3840000, 5010000, 6235000, 7810000, 9010000)
+    for origin in ('blood', 'rust'):
+        rows = traces[origin]['events']
+        match(tuple(r['scheduled'] for r in rows), schedule, origin + ' input schedule')
+        match([r['button'] for r in rows], [1, 2, 1, 1, 2, 1, 2], origin + ' keys')
+        timeline = [(0, 0)]
+        checks = []
+        for row in rows:
+            down, accepted = row['sampled'], row['accepted']
+            up = row['scheduled'] + 125000
+            require(row['scheduled'] <= down <= accepted - 12000 and accepted < up,
+                    origin + ' invalid sample or debounce interval')
+            timeline.extend([(down, row['button']), (accepted, row['button'])])
+            checks.append(len(timeline)-1)
+            # The diagnostic logs presses only. Supply two release samples
+            # inside the long idle gap so the next press is eligible.
+            timeline.extend([(up, 0), (up+12000, 0)])
+        data = b''.join(PAIR.pack(*sample) for sample in timeline)
+        response = run([(1, len(timeline), data)], STATE.size*len(timeline))
+        if oracle:
+            match(response, sp.check_output([oracle], input=data, cwd=tmp, timeout=10),
+                  origin + ' button trace against original Rust')
+        for pos, row in zip(checks, rows):
+            pair = STATE.unpack_from(response, pos*STATE.size)[:2]
+            match(pair, (row['elapsed'], row['lap']), origin + ' ' + row['event'])
+    print('Both scripted Waveshare timelines replayed, 14 elapsed and lap pairs matched', file=sys.stderr)
+
     font = run([(2, 1, b'')], FONT_BYTES)
     record(mask_bytes=len(font), expanded_sha256=sha(font))
     print(f'{len(font)} expanded mask bytes matched', file=sys.stderr)

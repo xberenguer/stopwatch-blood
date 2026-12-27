@@ -78,8 +78,8 @@ The hardware panel has 466 × 466 pixels. The gray surround shows its circular b
 | Implementation | Image | Pixel buffer | Stored font | Test boundary |
 | --- | ---: | ---: | ---: | --- |
 | [Original Rust 1.1.6](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/bin/stopwatch-app.bin) | 182,256 B | 434,312 B | 47,259 B | Published app for the existing bootloader |
-| [Blood](source/firmware/release/src/main.blood) | 11,424 B | 14,912 B | 824 B | Direct boot, CPU tests and USB readback on the watch |
-| [Matched Rust](rust/README.md) | 9,952 B | 14,912 B | 824 B | Direct-boot layout and CPU tests, hardware untested |
+| [Blood](source/firmware/release/src/main.blood) | 11,424 B | 14,912 B | 824 B | Installed in flash, USB readback, display and CPU tests |
+| [Matched Rust](rust/README.md) | 9,952 B | 14,912 B | 824 B | Display tested from RAM, CPU tests, never flashed |
 
 ![Three firmware image sizes. The matched direct-boot pair is shown again on a common 12 KiB scale.](docs/footprint.svg)
 
@@ -103,7 +103,42 @@ Both passed the same four [emulated CPU tests](testing/README.md). The controls 
 
 The Linux emulator maps instruction memory at a different address. Its adapter adjusts 40 Rust function pointers identified by relocation records. The Blood build needs no adjustments. Both keep their original instruction bytes. Compare the [Blood report](docs/blood-cpu.json) and [Rust report](docs/rust-cpu.json).
 
-The Rust drivers model the same hardware and sleep behavior. They have yet to run on a physical watch. The tests cannot establish equivalent boot reliability, SPI timing, wake behavior, battery life or clock accuracy. The [Rust benchmark](rust/README.md) is provided for offline comparison only.
+Both releases also drove the physical display from RAM. Only Blood was installed in flash. Equivalent cold boot, SPI timing, wake behavior, battery life and clock accuracy remain open questions.
+
+</details>
+
+### What happened on the actual watch?
+
+The same USB-powered Waveshare ran both builds. For each one, the ROM received both original image segments in SRAM. The panel went dark and drew `00:00.00` again before the next reset. After each trial the programmer checked the installed Blood image and protected flash ranges, then restarted Blood from flash. Rust ran only in RAM.
+
+**The two timers ended one hundredth apart.** To investigate, two separate [diagnostic builds](testing/board/inputs.patch) supplied seven timed button presses to the real control and display loops. Each recorded when it first saw a press and when the press passed the 12 ms debounce check. The table shows the readings on the physical panel.
+
+| Display reading | Blood | Matched Rust |
+| --- | ---: | ---: |
+| First lap | 00:01.53 | 00:01.53 |
+| First pause | 00:03.33 | 00:03.33 |
+| Second lap after resuming | 00:03.02 | 00:03.02 |
+| Second pause | **00:06.14** | **00:06.13** |
+| Reset | 00:00.00 | 00:00.00 |
+
+The stopwatch timestamps a press at the first poll that sees it. Over the two running intervals, the [sample times](testing/board/events.json) explain the entire **8.121 ms** difference. Both production builds returned identical elapsed and lap values when given the same timestamps. This pair of runs shows how polling can change the last digit. It cannot establish clock drift or which compiler generally produces faster code.
+
+<details>
+<summary><strong>Check the arithmetic and the test boundaries</strong></summary>
+
+Times below are microseconds from the end of display initialization. Subtract the start from the first pause and the resume from the second pause, then add the two intervals.
+
+| First observed press | Blood | Matched Rust |
+| --- | ---: | ---: |
+| Start | 505,213 | 505,151 |
+| Pause | 3,843,220 | 3,841,221 |
+| Resume | 5,010,027 | 5,010,195 |
+| Pause | 7,816,039 | 7,810,023 |
+| **Accumulated time** | **6,144,019** | **6,135,898** |
+
+The display drops fractions of a hundredth. The final scheduled press was at 7,810,000 µs. Blood sampled it 6,039 µs later and Rust 23 µs later. Those are individual observations with instrumentation. The tests used scripted button masks, a real panel and the watch’s own timer. They bypassed the physical switches.
+
+The [replay test](testing/check.py) feeds each timeline to both linked releases in QEMU and to the original Rust controls. It checks all 14 elapsed and lap pairs per implementation. The [trial notes](testing/board/README.md) separate the exact binaries, the instrumented builds and the limits of this evidence.
 
 </details>
 
@@ -9266,7 +9301,7 @@ By default the script fetches a temporary copy of the original Rust repository a
 2. It compares two copies of the image reconstructed from this page against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records and keyboard navigation in the hex grid.
 3. It runs the button, compiler, font and packager tests, builds the USB programmer, then simulates programming and rollback over local sockets. The test requires exactly one reboot request after a successful write and none on failure.
 4. A [traced build](trace/README.md) checks the source locations of 3,840 instructions in both listings and the viewer. The GNU assembler independently reproduces the instruction and alignment bytes.
-5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The host replays 1,638 rectangles from the expected display model. A separate check runs the illustrated digit change through the compiled selector and renderer. The generated Blood CPU report must match the [published report](docs/blood-cpu.json).
+5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The host replays 1,638 rectangles from the expected display model. Separate checks replay both [watch input timelines](testing/board/events.json) and run the illustrated digit change through the compiled selector and renderer. The generated Blood CPU report must match the [published report](docs/blood-cpu.json).
 
 Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. The cross-tool prefix includes the trailing hyphen, for example `xtensa-esp32s3-elf-`. The C and assembly adapters in `testing/` run only in the emulator. They never enter the watch image. The checker exits on the first failed command.
 
@@ -9287,7 +9322,7 @@ Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. 
 
 The build measurement covers one single-core run in a RAM-backed workspace after the driver was built. It includes building the host utilities. The watch compiler emits Xtensa code without an external target assembler, linker or LLVM backend. The host compiler, Linux and libc remain external.
 
-The ROM message identifies the intended entry address. It cannot establish what ran after the handoff. The [QEMU results](docs/blood-cpu.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The screenshots are emulated. These checks do not measure physical button feel, actual panel output, battery-only operation, cold startup, clock drift or current draw.
+The ROM message identifies the intended entry address. It cannot establish what ran after the handoff. The [QEMU results](docs/blood-cpu.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The illustrations are emulated. Separate [hardware trials](testing/board/README.md) confirmed panel output on USB power. Physical button response, battery-only operation, cold startup, clock drift and current draw remain unmeasured.
 
 The firmware is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the bootloader at offset zero. **Do not write it to an OTA slot or use it as a factory installer.** The [USB utility](flash/README.md) requires an existing verified installation and a device-specific profile.
 

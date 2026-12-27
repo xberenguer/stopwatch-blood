@@ -46,6 +46,10 @@ The checker pins the SHA-256 of `src/lib.rs`, compiles that unmodified library w
 
 [Input generation](vectors.py) uses integer microseconds and the low two key bits. Records use little-endian integers. Each control output contains elapsed and lap microseconds as two 64-bit words, then lap count and flags as two 32-bit words. Bit zero means running. The remaining bits identify timer, sleep, blackout or battery. [Frame vectors](frames.json) list the label, elapsed time, lap time, lap count, flags, battery percentage, replay mode and expected SHA-256. Modes 0, 1 and 2 update the timer, timer plus labels or whole display. The host reproduces these rectangles independently of the full-frame calls.
 
+### Replay the watch inputs
+
+Each run also replays both [scripted input timelines](board/README.md). The real board supplied the first sampled and debounced timestamps for each press. The harness inserts release samples and checks all 14 elapsed and lap pairs in each production ELF. With `--reference` it compares every reconstructed control output against the original Rust library. These extra samples stay separate from the original 4,188-sample digest.
+
 ### Replay one digit change
 
 Each run also checks the [illustrated update](../README.md#what-changes-when-the-last-digit-ticks) separately from the recorded totals. The guest starts the timer, records a 74.32-second lap and produces running samples at 01:23.45 and 01:23.47. The linked selector must choose exactly strips 21 through 24. Both frames come from the linked renderer. The final frame must match the pinned lap image.

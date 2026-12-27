@@ -1,0 +1,140 @@
+{
+  "unit": "microseconds",
+  "scope": "Two separate instrumented RAM runs on one USB-powered Waveshare. Scheduled button masks. Timestamps use the device clock, relative to first display enable. No independent time standard.",
+  "blood": {
+    "image_sha256": "a14c29e51b394791b1a9da26f3916c9847c5e4629aa6f27898cbe7d274b84e44",
+    "events": [
+      {
+        "button": 1,
+        "event": "start",
+        "scheduled": 505000,
+        "sampled": 505213,
+        "accepted": 517323,
+        "elapsed": 12110,
+        "lap": 0
+      },
+      {
+        "button": 2,
+        "event": "lap 1",
+        "scheduled": 2040000,
+        "sampled": 2043578,
+        "accepted": 2057298,
+        "elapsed": 1552085,
+        "lap": 1538365
+      },
+      {
+        "button": 1,
+        "event": "pause",
+        "scheduled": 3840000,
+        "sampled": 3843220,
+        "accepted": 3857077,
+        "elapsed": 3338007,
+        "lap": 1538365
+      },
+      {
+        "button": 1,
+        "event": "resume",
+        "scheduled": 5010000,
+        "sampled": 5010027,
+        "accepted": 5022169,
+        "elapsed": 3350149,
+        "lap": 1538365
+      },
+      {
+        "button": 2,
+        "event": "lap 2",
+        "scheduled": 6235000,
+        "sampled": 6237677,
+        "accepted": 6251251,
+        "elapsed": 4579231,
+        "lap": 3027292
+      },
+      {
+        "button": 1,
+        "event": "pause",
+        "scheduled": 7810000,
+        "sampled": 7816039,
+        "accepted": 7829519,
+        "elapsed": 6144019,
+        "lap": 3027292
+      },
+      {
+        "button": 2,
+        "event": "reset",
+        "scheduled": 9010000,
+        "sampled": 9010055,
+        "accepted": 9022241,
+        "elapsed": 0,
+        "lap": 0
+      }
+    ]
+  },
+  "rust": {
+    "image_sha256": "4701aa552ac28ee47e285f0de3ee7d5e9d957faa7ae1a9a44800dc5835dc65bd",
+    "events": [
+      {
+        "button": 1,
+        "event": "start",
+        "scheduled": 505000,
+        "sampled": 505151,
+        "accepted": 517257,
+        "elapsed": 12106,
+        "lap": 0
+      },
+      {
+        "button": 2,
+        "event": "lap 1",
+        "scheduled": 2040000,
+        "sampled": 2042728,
+        "accepted": 2057112,
+        "elapsed": 1551961,
+        "lap": 1537577
+      },
+      {
+        "button": 1,
+        "event": "pause",
+        "scheduled": 3840000,
+        "sampled": 3841221,
+        "accepted": 3853394,
+        "elapsed": 3336070,
+        "lap": 1537577
+      },
+      {
+        "button": 1,
+        "event": "resume",
+        "scheduled": 5010000,
+        "sampled": 5010195,
+        "accepted": 5022330,
+        "elapsed": 3348205,
+        "lap": 1537577
+      },
+      {
+        "button": 2,
+        "event": "lap 2",
+        "scheduled": 6235000,
+        "sampled": 6235214,
+        "accepted": 6247269,
+        "elapsed": 4573144,
+        "lap": 3023512
+      },
+      {
+        "button": 1,
+        "event": "pause",
+        "scheduled": 7810000,
+        "sampled": 7810023,
+        "accepted": 7822171,
+        "elapsed": 6135898,
+        "lap": 3023512
+      },
+      {
+        "button": 2,
+        "event": "reset",
+        "scheduled": 9010000,
+        "sampled": 9010032,
+        "accepted": 9022198,
+        "elapsed": 0,
+        "lap": 0
+      }
+    ]
+  }
+}

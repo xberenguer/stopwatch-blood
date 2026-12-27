@@ -1,0 +1,129 @@
+--- a/source/firmware/release/src/main.blood
++++ b/source/firmware/release/src/main.blood
+@@ -99,6 +99,37 @@
+ priv const ROWS:u32 = 0x3fcb1000
+
+
++priv const EP1:u32 = 0x60038000
++priv const EP1_CONF:u32 = 0x60038004
++fn hex(n:u32) needs { Chip } {
++    Chip.write(EP1,32)
++    for i in 0..8u32 {
++        let d = (n >> (28-i*4)) & 15
++        Chip.write(EP1, if d < 10 { d+48 } else { d+55 })
++    }
++}
++
++@inline(never)
++fn report(tag:u32, a:u32, b:u32, c:u32, d:u32) needs { Chip } {
++    for attempt in 0..2000u32 {
++        if Chip.read(EP1_CONF) & 2 != 0 { break }
++    }
++    if Chip.read(EP1_CONF) & 2 == 0 { return }
++    Chip.write(EP1,84)
++    Chip.write(EP1,82)
++    Chip.write(EP1,73)
++    Chip.write(EP1,65)
++    Chip.write(EP1,76)
++    hex(tag)
++    hex(a)
++    hex(b)
++    hex(c)
++    hex(d)
++    Chip.write(EP1,13)
++    Chip.write(EP1,10)
++    Chip.write(EP1_CONF,1)
++}
++
+ fn setup_io() needs { Chip } {
+     // GPIO0 has a pull-up. GPIO3 has the board's external bias.
+     Chip.write(0x60004028,9)
+@@ -119,7 +150,19 @@
+
+ @inline(never)
+ fn poll() needs { Chip } {
+-    Chip.sample(STATE,Chip.now(),Chip.keys().to_u64(),LIVE)
++    // RAM test only. Drive the production debouncer from the chip timer.
++    let now=Chip.now()
++    let base=Chip.read(STATE+896)
++    let t=if base==0 {0u32} else {now.to_u32()-base}
++    let key=if t>=505000 && t<630000 { 1u32 } else if t>=2040000 && t<2165000 { 2u32 } else if t>=3840000 && t<3965000 { 1u32 } else if t>=5010000 && t<5135000 { 1u32 } else if t>=6235000 && t<6360000 { 2u32 } else if t>=7810000 && t<7935000 { 1u32 } else if t>=9010000 && t<9135000 { 2u32 } else { 0u32 }
++    Chip.sample(STATE,now,key.to_u64(),LIVE)
++    if key != 0 {
++        let press=Chip.read(STATE+(key-1)*16)-base
++        if t-press>=12000 && Chip.read(STATE+900)!=press {
++            Chip.write(STATE+900,press)
++            report(key,press,t,Chip.read(LIVE),Chip.read(LIVE+8))
++        }
++    }
+ }
+
+ // Mode 0 updates only digit tiles. Mode 1 also replaces labels and laps.
+@@ -173,6 +216,7 @@
+     draw(-1,2)
+     Chip.show()
+     let last = Chip.now()
++    Chip.write(STATE+896,last.to_u32())
+     let shown = 0u32
+     let laps = 0u32
+     let zero = true
+--- a/rust/main.rs
++++ b/rust/main.rs
+@@ -184,8 +184,48 @@
+ }
+
+ #[inline(never)]
++unsafe fn send_number(value:u32) {
++    let ep=0x60038000;
++    wr(ep,32);
++    for i in 0..8 {
++        let d=(value>>(28-i*4))&15;
++        wr(ep,if d<10 {d+48} else {d+55});
++    }
++}
++
++#[inline(never)]
++unsafe fn report(key:u32, press:u32, t:u32, total:u32, lap:u32) {
++    let ep = 0x60038000;
++    for _ in 0..2000 {
++        if rd(ep+4)&2!=0 {break}
++    }
++    if rd(ep+4)&2==0 {return}
++    wr(ep,84);wr(ep,82);wr(ep,73);wr(ep,65);wr(ep,76);
++    send_number(key);
++    send_number(press);
++    send_number(t);
++    send_number(total);
++    send_number(lap);
++    wr(ep,13);
++    wr(ep,10);
++    wr(ep+4,1);
++}
++
++#[inline(never)]
+ unsafe fn poll() {
+-    face::step(STATE as _, now_us(), buttons() as u64, LIVE as _);
++    // RAM test only. Drive the production debouncer from the chip timer.
++    let now=now_us();
++    let base=rd(STATE+896);
++    let t=if base==0 {0u32} else {(now as u32).wrapping_sub(base)};
++    let key=if t>=505000 && t<630000 { 1u32 } else if t>=2040000 && t<2165000 { 2u32 } else if t>=3840000 && t<3965000 { 1u32 } else if t>=5010000 && t<5135000 { 1u32 } else if t>=6235000 && t<6360000 { 2u32 } else if t>=7810000 && t<7935000 { 1u32 } else if t>=9010000 && t<9135000 { 2u32 } else { 0u32 };
++    face::step(STATE as _, now, key as u64, LIVE as _);
++    if key != 0 {
++        let press=rd(STATE+(key-1)*16).wrapping_sub(base);
++        if t.wrapping_sub(press)>=12000 && rd(STATE+900)!=press {
++            wr(STATE+900,press);
++            report(key,press,t,rd(LIVE),rd(LIVE+8));
++        }
++    }
+ }
+
+ // Mode 0 updates only digit tiles. Mode 1 also replaces labels and laps.
+@@ -252,6 +292,7 @@
+     draw(-1, 2);
+     panel::show();
+     let mut last = now_us();
++    wr(STATE+896,last as u32);
+     let mut shown = 0u32;
+     let mut laps = 0u32;
+     let mut zero = true;

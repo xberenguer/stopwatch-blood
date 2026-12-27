@@ -2,7 +2,7 @@
 
 This separate bare-metal implementation tests how small Rust can get with the same design constraints as the Blood stopwatch. The original [Rust 1.1.6 project](https://github.com/xberenguer/stopwatch/tree/4c846ae567f5aa6c38b00ee2beea99830cd27c75) supplies the reference binary, assets and control outputs. The Blood release remains the watch firmware under test.
 
-**Offline comparison only.** The new Rust image has never been flashed or booted on the board. The repository’s Blood USB programmer accepts the verified Blood images only.
+**Tested in SRAM on one USB-powered watch.** The [hardware trials](../testing/board/README.md) used a separate RAM loader. Rust was never written to flash. The production programmer accepts the verified Blood images only. Treat the Rust build as a comparison target. Its cold boot and battery operation remain unverified.
 
 ## Repeat the build and CPU checks
 
