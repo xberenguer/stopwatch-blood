@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="320" viewBox="0 0 1000 320" role="img" aria-labelledby="title desc">
+<title id="title">Stopwatch firmware and pixel storage</title>
+<desc id="desc">Two independent scales starting at zero. The Blood firmware is 93.73% smaller than the Rust app. Its display buffer is 96.57% smaller. This comparison excludes font masks and other working memory.</desc>
+<rect width="1000" height="320" rx="12" fill="#13181e"/>
+<g font-family="system-ui, sans-serif" font-size="22" fill="#eef3f7">
+<text x="32" y="40" font-size="25" font-weight="700">Firmware file</text>
+<text x="968" y="40" text-anchor="end" fill="#b5c3ce">93.73% smaller</text>
+<text x="32" y="80" fill="#9bd7ff" font-weight="600">Blood</text>
+<rect x="135" y="64" width="659" height="16" fill="#283540"/>
+<rect x="135" y="64" width="41.307" height="16" fill="#9bd7ff"/>
+<text x="968" y="80" text-anchor="end">11,424 B</text>
+<text x="32" y="120" fill="#f0b98c" font-weight="600">Rust</text>
+<rect x="135" y="104" width="659" height="16" fill="#283540"/>
+<rect x="135" y="104" width="659.000" height="16" fill="#f0b98c"/>
+<text x="968" y="120" text-anchor="end">182,256 B</text>
+<path d="M32 150 H968" stroke="#36414a"/>
+<text x="32" y="194" font-size="25" font-weight="700">Display pixel buffer</text>
+<text x="968" y="194" text-anchor="end" fill="#b5c3ce">96.57% smaller</text>
+<text x="32" y="234" fill="#9bd7ff" font-weight="600">Blood</text>
+<rect x="135" y="218" width="659" height="16" fill="#283540"/>
+<rect x="135" y="218" width="22.627" height="16" fill="#9bd7ff"/>
+<text x="968" y="234" text-anchor="end">14,912 B</text>
+<text x="32" y="274" fill="#f0b98c" font-weight="600">Rust</text>
+<rect x="135" y="258" width="659" height="16" fill="#283540"/>
+<rect x="135" y="258" width="659.000" height="16" fill="#f0b98c"/>
+<text x="968" y="274" text-anchor="end">434,312 B</text>
+</g>
+</svg>
