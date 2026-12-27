@@ -2,11 +2,41 @@
 
 A two-button stopwatch for the round Waveshare ESP32-S3-Touch-AMOLED-1.75C. **100% of the stopwatch firmware source is written in Blood.** The entire bootable image fits in **11,424 bytes**.
 
-[Controls](#controls) · [Blood vs Rust](#blood-vs-rust) · [Inside the watch](#inside-the-watch) · [Firmware explorer](#firmware-explorer) · [Raw hex](#raw-hex) · [Toolchain](#toolchain) · [Reproduce](#reproduce-the-results) · [Verification](#verification) · [Build](#build)
+[How it works](#from-blood-to-the-watch) · [Controls](#controls) · [Blood vs Rust](#blood-vs-rust) · [Inside the watch](#inside-the-watch) · [Firmware explorer](#firmware-explorer) · [Raw hex](#raw-hex) · [Toolchain](#toolchain) · [Reproduce](#reproduce-the-results) · [Verification](#verification) · [Build](#build)
 
 ![The Blood renderer animates a recorded lap, a timer with hours and a simulated battery reading on three round charcoal-backed displays](docs/states.gif)
 
 *The watch renderer in motion. Left to right, a lap pauses at 01:23.47, the timer runs past twelve hours, and a long press reveals a simulated 63% battery level.*
+
+## From Blood to the watch
+
+There are two programs to explore here. The stopwatch draws a round face and measures elapsed time. A **compiler written in Blood** turns the watch source into Xtensa instructions for the ESP32-S3. A Blood packager builds the image the chip loads at reset.
+
+The watch compiler supports the subset of Blood used by these seven packages. The upstream Blood compiler builds the host tools on ARM64 Linux. Its full ownership and effect checks do not automatically carry over to the custom target compiler.
+
+<details>
+<summary><strong>Follow the build from the first source file to the first instruction</strong></summary>
+
+| Step | What to look for in the source |
+| --- | --- |
+| [Build the tools](driver/src/main.blood#L60-L81) | The driver builds a font packer, a native compiler and an image writer. These three programs run on the computer. |
+| [Make the font](font/src/main.blood#L74-L95) | Read glyph dimensions and spacing, then combine them with the [stroke paths](font/src/paths.blood). The build checks all 824 bytes against the selected face. |
+| [Parse](native/src/parse.blood#L575-L595) | Read nine Blood files. Check the package manifests and build a tree of declarations and expressions. |
+| [Lower](native/src/lower.blood#L387-L398) | Turn expressions into operations. A hardware read becomes a memory operation. A normal function call retains its target name. |
+| [Optimize](native/src/optimize.blood#L121-L143) | Fold constants, remove unused values and look for peripheral addresses that can share a base. |
+| [Assign registers](native/src/alloc.blood#L16) | Find values needed after each instruction. Keep them in registers or save them on the stack across calls. |
+| [Choose instructions](native/src/select.blood#L9) | Convert operations to Xtensa instructions, using shorter forms when the registers and operands allow it. |
+| [Link](native/src/layout.blood#L7) | Lay out the constant pool and functions, expand long branches and resolve call destinations. |
+| [Encode](native/src/encode.blood#L77) | Write each instruction as two or three bytes. The [ELF writer](native/src/write_elf.blood#L34) describes the two regions to load into RAM. |
+| [Package](package/src/main.blood#L13-L35) | Add the ESP headers, checksum, padding and SHA-256 digest. The result is the complete 11,424-byte file. |
+| [Install on a provisioned watch](flash/README.md) | The Blood USB utility talks to the chip ROM. It checks a device-specific profile before any write and verifies the result afterward. |
+| [Start](source/firmware/release/src/main.blood#L158-L175) | At reset the factory ROM loads the segments and jumps to `0x403801F8`. The watch sets up its timer, samples both pins, expands the typeface and draws the first frame. |
+
+The firmware runs from SRAM. The source files, ELF metadata, symbol map, compiler and USB utility stay on the computer.
+
+</details>
+
+**Board support.** This is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the usual bootloader at offset zero. The USB tool supports upgrades on previously verified installations only. A new board requires a separate provisioning procedure. All the [verification steps](#reproduce-the-results) run without a board.
 
 ## Controls
 
@@ -106,6 +136,36 @@ Each window ran for two short sessions. The shared display stack accounts for mu
 **All 68 functions in the image come from nine Blood source files in seven packages.** The first instruction after the ROM handoff, the stopwatch logic, the display driver, the battery interface and sleep handling all come from Blood. The image links no C, Rust, hand-written assembly, operating system, C library or vendor SDK.
 
 The ESP32-S3 always starts in Espressif’s factory ROM. That fixed code lives on the chip, outside the file. It copies the two segments to RAM and transfers control to [`blood_entry`](source/firmware/release/src/main.blood#L158-L175). All 189 call instructions in this release target functions inside the image.
+
+### Where Blood manages memory
+
+In the host compiler, each function becomes an instruction buffer. The [selection loop](native/src/main.blood#L16-L23) finishes one buffer at a time.
+
+```blood
+            if !select_body(f,mut b,mut img) {return false}
+            img.bodies.push(move b)
+```
+
+Here `mut b` lets the selector fill a buffer. Then `move b` transfers ownership to the collection of compiled functions. The compiler can grow that collection while preparing the image. On the watch, the display loop reuses storage at fixed addresses for its lifetime.
+
+| Blood watch storage | Address | Bytes | Reused for |
+| --- | --- | ---: | --- |
+| Packed face | `0x3FC98000` | 824 | Metrics and paths loaded by the ROM |
+| Decoded masks | `0x3FCA0000` | 47,259 | Coverage of the glyphs in five sizes |
+| Display strip | `0x3FCAC000` | 14,912 | Up to 16 rows of 466 RGB565 pixels |
+| Current and drawn samples | `0x3FCB0100`, `0x3FCB0120` | 24 each | Compare the new time with the last frame |
+| Rendering workspace | `0x3FCB1000` | 2,052 | Scratch bytes and the strip number |
+
+These are selected regions from the [memory layout](source/firmware/release/src/main.blood#L91-L99) and [type definitions](source/firmware/roundtiles/src/main.blood#L3-L10). A complete RAM budget would also count executable code, constant words, control state, stack use and gaps between regions.
+
+<details>
+<summary><strong>What does the compiler check, and what must the programmer check?</strong></summary>
+
+The host compiler checks the Blood code used to build the development tools. The [watch backend](native/README.md) implements a narrower language. For example, the [lowerer](native/src/lower.blood#L275-L300) emits index checks for array and slice access. It also accepts explicit addresses for peripheral registers.
+
+The code that chooses those addresses must respect the board's memory map, alignment and electrical configuration. A type declaration alone cannot tell whether a pin is wired to a button. Register reads and writes need ordering, and the timer must advance. A stalled hardware latch can leave the [timer read](source/firmware/io/src/io.blood#L18-L29) waiting indefinitely. The emulator exercises the computational routines. It cannot establish the behavior of the real peripheral.
+
+</details>
 
 ### One read, two buttons
 
@@ -238,6 +298,32 @@ The compiler emits `memw` before this hardware read. That instruction orders mem
 `l32i.n a2, a2, 60` adds 60 bytes (`0x3C`) to the base address and loads the 32-bit input register at `0x6000403C`. The result replaces the old base in `a2`. Two instruction bytes read a four-byte value.
 
 The following instructions extract GPIO3 and GPIO0, invert the active-low signal and pack both buttons into the result. The complete function occupies 33 instruction bytes. Three padding bytes put the next function on a four-byte boundary.
+
+</details>
+
+<details>
+<summary><strong>Decode the individual bits of 28 F2</strong> · why the offset fits exactly</summary>
+
+The [memory encoder](native/src/encode.blood#L56-L64) packs the destination register, base register and offset into a 16-bit instruction.
+
+```blood
+    let regs = (d<<4) | (x<<8)
+    if kind=="l32i.n" || kind=="s32i.n" {
+        if offset>60 || offset%4!=0 { return ENCODE_ERROR }
+        let code = if kind=="l32i.n" { 8u32 } else { 9 }
+        return code | regs | ((offset/4)<<12)
+    }
+```
+
+```
+Bit positions     15…12      11…8       7…4        3…0
+Binary             1111       0010       0010       1000
+Hex                   F          2          2          8
+Meaning          offset       base       dest     opcode
+Value            15 × 4         a2         a2     l32i.n
+```
+
+Four offset bits hold at most 15 words. Each word occupies four bytes, so 60 is the largest byte offset that fits. A read at offset 64 would need a different encoding or a different base. The instruction word is `0xF228`. Little-endian storage puts the low byte first, giving **28 F2** in flash.
 
 </details>
 
@@ -9045,7 +9131,7 @@ A compiler-generated function entry or return can point to the function declarat
 | Browser demo | The controls, font decoder and renderer compile to an 8,673-byte WebAssembly module | HTML and CSS supply the page. JavaScript connects the clock, input and canvas and supplies a simulated battery level |
 | [Verification](#verification) | Tests exercise the compiler, controls, font packer and image writer | The original Rust implementation, QEMU, GNU disassembly tools and host scripts provide independent comparisons |
 
-The [watch compiler](native/src/main.blood) understands the subset of Blood used here. The broader language’s ownership and effect checks belong to the upstream compiler. The watch compiler does not implement all of them. No browser, Linux process or build tool is installed on the watch.
+The Linux utilities depend on the host operating system and libc. The browser preview uses a separate WebAssembly build with simulated inputs. The installed watch contains neither layer.
 
 ### How Blood makes the watch code
 
