@@ -9,6 +9,9 @@ This [Blood utility](src/main.blood) supports a previously identified ESP32-S3 r
 From the repository root, continue in the same Bash shell as the [build](../BUILD.md). The simulator uses a local socket pair. The hardware transport is excluded.
 
 ```sh
+(
+set -euo pipefail
+: "${work:?Run the build first}"
 mkdir -p "$work/sim/src"
 cp flash/tests/package.blood "$work/sim/"
 cp flash/tests/main.blood flash/src/{image,sha256,check,program}.blood "$work/sim/src/"
@@ -16,6 +19,7 @@ cp flash/tests/rollback.bin "$work/sim/release.bin"
 cp "$work/release.bin" "$work/sim/native.bin"
 (cd "$work/sim" && "$BLOOD" --db "$work/db-sim" build --release --opt z -o "$work/check")
 S3_TEST_DIR="$work/sim" "$work/check"
+)
 ```
 
 The expected result is 167 simulated runs and 10 boundary checks. The 11,504-byte [rollback fixture](tests/rollback.bin) is a reference firmware file. It contains no device backup.
