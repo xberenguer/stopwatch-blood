@@ -20,8 +20,8 @@ fn choose(events:[u32])->u8 {
                 while scale<0x1000000 {scale=scale<<8; n+=1}
                 let p=(base+node*2).to_u64()
                 let q=(ref+node*2).to_u64()
-                let bias=(32*hist[q]+18)/(hist[q]+hist[q+1]+1)
-                let total=8*(hist[p]+hist[p+1])+34
+                let bias=(24*hist[q]+14)/(hist[q]+hist[q+1]+1)
+                let total=8*(hist[p]+hist[p+1])+26
                 let cut=(scale/total)*(8*hist[p]+1+bias)
                 let bit=(e>>(3-j))&1
                 scale=if bit==0 {cut} else {scale-cut}
@@ -144,8 +144,8 @@ fn encode_stream(blob:[u8],pool:u64,code:u64,mut out:std.bytes.Bytes) -> bool {
                 }
                 let p=(primary+node*2).to_u64()
                 let q=(prior+node*2).to_u64()
-                let bias=(32*hist[q]+18)/(hist[q]+hist[q+1]+1)
-                let total=8*(hist[p]+hist[p+1])+34
+                let bias=(24*hist[q]+14)/(hist[q]+hist[q+1]+1)
+                let total=8*(hist[p]+hist[p+1])+26
                 let cut=(scale/total)*(8*hist[p]+1+bias)
                 if cut==0 || cut>=scale {return false}
                 let bit=(prev>>(3-j))&1
@@ -197,7 +197,7 @@ fn prepare(args:Vec<str>) -> bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sy
     if size==0 || size>8192 || size%4!=0 {return false}
     let stage=0x3fcae000u64-size
     // Include the short cleared gap between the table and the stage.
-    let work=stage-72260
+    let work=stage-72248
     if stage<0x3fcac000 || work<0x3fc9a5bc || work%4!=0 {return false}
     let payload=elf[p.code.start..p.code.start+p.code.size]
     let pool=p.entry-IRAM
@@ -242,9 +242,9 @@ fn prepare(args:Vec<str>) -> bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sy
             buf[j]=x
         }
     }
-    // The first staged octet subtracts the initial cursor. The pool
-    // resets the borrow immediately after storing the low byte.
-    buf[0]=buf[0].wrapping_add((stage&255).to_u8())
+    // The first staged octet adds the initial cursor. The pool
+    // resets the signed carry immediately after storing the low byte.
+    buf[0]=buf[0].wrapping_sub((stage&255).to_u8())
     let packed=std.bytes.Bytes.new()
     if !encode_stream(buf,pool,p.code.size,mut packed) {return false}
     let src=DRAM

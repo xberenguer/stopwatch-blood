@@ -2,7 +2,7 @@
 from verify import read_inputs,Path,sys,WORK,STAGE,D,json
 assert __debug__
 c=read_inputs(Path(sys.argv[1]),Path(sys.argv[2]))
-assert len(c.table)==94 and c.scratch==94*768+68 and WORK+c.scratch==STAGE
+assert len(c.table)==94 and c.scratch==94*768+56 and WORK+c.scratch==STAGE
 assert c.src==D+94 and WORK%4==STAGE%4==0
 tile=0x3fcac000
 limit=0x3fcae000
@@ -28,27 +28,27 @@ for stride in (1,4):
 # output a state >=32, including both regrouping rules.
 assert c.pool==504 and len(c.code)==6940 and len(c.decoded)==7784
 assert D+len(c.table)==c.src<c.stop<=WORK
-assert WORK-0x2800+172==D and WORK-0x2700+10==c.src
-assert WORK+94*768==STAGE-68
-assert c.src-10>=D and c.stop-10>1<<24
+assert WORK-0x2800+160==D and WORK-0x2800+254==c.src
+assert WORK+94*768==STAGE-56
+assert 0<c.src-254<D and c.stop-254>1<<24
 for address in range(c.src,c.stop+1):
- cursor=address-10
- assert (cursor<c.stop-10)==(address<c.stop)
- assert D<=cursor<WORK and cursor+10==address
+ cursor=address-254
+ assert (cursor<c.stop-254)==(address<c.stop)
+ assert D<=cursor+254<WORK and cursor+254==address
 for value in range(256):
- assert ((value+152)%256-STAGE)&255==value
+ assert ((value-152)%256+STAGE)&255==value
 # Clearing leaves a8 and a13 equal to STAGE. The first pool pair uses
-# 72 and 73. The next phase is 89 so the first borrow is cleared.
+# 72 and 73. The next phase is 89 so the initial carry is cleared.
 assert STAGE%256==152 and 73+16==89 and 89>=72
 # Zero initial code and three unconditional refills. On every later
 # exhaustion a3 is a row index. A branch to the two-register guard
 # therefore always stays at the guard, even with malformed bytes.
-assert c.stop-10==0x3fc991e4 and c.stop-c.src>=4
+assert c.stop-254==0x3fc990e4 and c.stop-c.src>=4
 for count in range(3):
  assert c.src+count<c.stop and (1<<(8*count))<1<<24
 assert (1<<(8*3))==1<<24
 assert ((1<<24)-1)*256+255==0xffffffff
-assert all(r!=c.stop-10 for r in range(94))
+assert all(r!=c.stop-254 for r in range(94))
 for byte in range(256):
  nxt=byte+1
  assert bool(nxt&256)==(byte==255)
@@ -95,34 +95,29 @@ def states():
    todo.append((state,(offset+extra+1)%4))
  return len(seen)
 reachable=states()
-# For every signed integer x=256*q+r with 0<=r<256, arithmetic
-# shift and negation give -q=floor((255-x)/256). Normal operations
-# have x<=255. Malformed 0xf3 may restore 258. The signed carry
-# can then be -1, and never supplies an address or row. An aligned
-# 0x36 can extend an instruction but cannot prevent the next reset.
-def subtract(value,carry):
- x=value-carry
+# The signed high bytes are computed with SRAI. Check the negative
+# displacements for every legal starting PC and for both opcode types.
+def add(value,carry):
+ x=value+carry
  assert -(1<<31)<=x<1<<31
- result=x&255
- borrow=-(x>>8)
- assert borrow==(255-x)//256
- assert (borrow&0xffffff)==(((255-x)&0xffffffff)>>8)
- return result,borrow
-assert subtract(258,0)==(2,-1)
-assert 255-(-1)==256
+ return x&255,x>>8
+assert add(258,0)==(2,1) and add(255,1)==(0,1)
 for v in range(256):
- assert subtract((v+152)&255,STAGE)[0]==v
- for bias in (-1,0,1):
-  assert -1<=subtract(v,bias)[1]<=1
-# Relocation is initialized only at opcode starts. The largest
-# displacement is (6940/4+1)*256. These endpoint bounds contain
-# subsequent quotient results, including under malformed extension.
+ assert add((v-152)&255,STAGE)[0]==v
+ for bias in (-1,0,1):assert -1<=add(v,bias)[1]<=1
 top=(len(c.code)//4+1)*256
-assert -1<=subtract(255,-1)[1] and subtract(0,top)[1]<=top
 for pc in range(c.pool,len(c.code)):
- for bias in (((pc+3)//4)*256,((pc//4)+1)*64):
-  assert 0<=bias<=top
-  for v in (0,255):assert 0<=subtract(v,bias)[1]<=top
+ for offset,shift in [(0,8),(1,6)]:
+  bias=((pc+3+offset)>>2)<<shift
+  reg=((-pc-offset)&0xffffffff)>>2
+  assert 0<=bias<=top and ((reg<<shift)+bias)&0xffffffff==0
+  for v in (0,255):
+   x,carry=add(v,-bias)
+   assert -top<=carry<=0 and v-bias==x+256*carry
+# The residual check jumps to the final mismatch check with the
+# biased input end in a3 and the last high nibble still in a4.
+assert 4<=0x1d2-0x199<=67 and all(c.stop-254!=x for x in range(16))
+assert c.stop-254-0x2c00==c.dest
 # Every possible entry into the suffix forces single-byte steps.
 for extra in range(4):
  cursor=STAGE+len(c.code)+extra
@@ -173,13 +168,13 @@ for ctx in range(94):
 low=10000;high=0
 for a in range(256):
  for b in range(256):
-  f=(32*a+18)//(1+a+b)
+  f=(24*a+14)//(1+a+b)
   low=min(low,f);high=max(high,f)
-assert low>=0 and high<=32
+assert low>=0 and high<=24
 for z in range(256):
  for o in range(256):
-  total=8*(z+o)+34
+  total=8*(z+o)+26
   assert 0<8*z+1+low<=8*z+1+high<total<1<<24
 print(json.dumps(dict(stage=hex(STAGE),workspace=hex(WORK),exclusive_end=hex(limit),checked_addresses=8193,sizes=2048,byte_steps=len(c.decoded),word_steps=len(c.decoded)//4,phase_threshold=72,extra_bytes_max=3,checked_four_byte_starts=len(c.code)-c.pool,high_halves=len(c.decoded),prior_bank_addresses=94*8,reachable_pairs=reachable,byte_transitions=reachable*256,
- selector_values=256,rows=94,data_rows=sorted(data_rows),counter_bytes=94*768,cleared_bytes=c.scratch,biased_positions=c.stop-c.src+1,first_byte_cases=256,zero_start_refills=3,saturation_cases=256,prior_limits=[low,high],
- prior_pairs=65536,primary_pairs=65536,max_denominator=8*510+34),indent=2))
+ relocation_cases=2*(len(c.code)-c.pool),residual_rejections=16,selector_values=256,rows=94,data_rows=sorted(data_rows),counter_bytes=94*768,cleared_bytes=c.scratch,biased_positions=c.stop-c.src+1,first_byte_cases=256,zero_start_refills=3,saturation_cases=256,prior_limits=[low,high],
+ prior_pairs=65536,primary_pairs=65536,max_denominator=8*510+26),indent=2))

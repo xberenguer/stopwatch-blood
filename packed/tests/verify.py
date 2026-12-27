@@ -9,7 +9,7 @@ root=Path.cwd()
 import validate as v, gnu
 I,D=v.I,v.D
 LOW=I-0x6f0000
-WORK=0x3fc9a754
+WORK=0x3fc9a760
 STAGE=0x3fcac198
 END=0x3fcb0000
 PREFIX=os.environ['XTENSA_PREFIX']
@@ -62,21 +62,21 @@ def memory(c):
 RX=0x10004000
 def returning(c,gate,stop):
     pc,base,code=gate
-    assert c.entry-I==24 and len(c.loader)==516 and base+len(code)<RX-8
+    assert c.entry-I==24 and len(c.loader)==512 and base+len(code)<RX-8
     view=bytearray(c.loader)
     assert view[24:30]==bytes.fromhex('36410021f9ff')
-    assert view[500:]==bytes.fromhex('c02000302000002000e54d0606ffff00')
+    assert view[497:]==bytes.fromhex('c02000302000002000254e0606ffff')
     assert view[39:42]==bytes.fromhex('3792fc')
     # Isolate the injected limit in its own word. Redirect only the
     # taken edge of the early fail loop to MOVI.N a2,0 and RETW.N.
     if stop!=c.stop:view[28]-=1
     view[41]=(-8-39-4)&255
-    assert view[30:41]==c.loader[30:41] and view[42:509]==c.loader[42:509]
+    assert view[30:41]==c.loader[30:41] and view[42:506]==c.loader[42:506]
     # The normal terminal path returns one, late failures return zero.
-    view[509:]=bytes.fromhex('c600000c021df00c121df0')
-    assert len(view)==520
+    view[506:]=bytes.fromhex('c600000c021df00c121df0')
+    assert len(view)==517
     head=code.ljust(RX-base-8,b'\0')+bytes.fromhex('0c021df0')
-    return (pc,base,head+U.pack((stop-10)&0xffffffff)+view)
+    return (pc,base,head+U.pack((stop-254)&0xffffffff)+view)
 
 def probe(w,c):
     gate=stub(w,f""".text
@@ -102,7 +102,7 @@ _start:
  ill
 """)
     initial=memory(c)
-    tests=[(None,c.stop)]+[(None,stop) for stop in (0,9,10,11,c.src,c.src+1,c.src+3,c.src+4,
+    tests=[(None,c.stop)]+[(None,stop) for stop in (0,9,10,11,253,254,255,c.src,c.src+1,c.src+3,c.src+4,
                             (c.src+c.stop)//2,c.stop-1,c.stop+1,0xffffffff)]
     tests+=[((j,1<<k),c.stop) for j in (c.src,c.src+3,(c.src+c.stop)//2,c.stop-1) for k in range(8)]
     tests+=[((j,0x81),c.stop) for j in range(c.src,c.stop,173)]
@@ -128,7 +128,7 @@ _start:
         for addr,size in ((WORK,c.scratch),(STAGE,len(c.decoded))):
             raw[addr-LOW:addr-LOW+size]=r.stdout[addr-LOW:addr-LOW+size]
         assert raw==r.stdout,(n,next(i for i,t in enumerate(zip(raw,r.stdout)) if t[0]!=t[1]))
-    return dict(positive=1,negative=len(tests)-1,range_checks=12,checked_physical_bytes=len(initial),
+    return dict(positive=1,negative=len(tests)-1,range_checks=15,checked_physical_bytes=len(initial),
                 staged_and_copied_sha256=v.sha(c.decoded),unchanged_destination_on_failure=True)
 
 def boot(w,c):
@@ -209,11 +209,11 @@ def read_inputs(app,path):
     c.src=D+94
     c.table=c.data[:94]
     c.dest=D-len(c.code)
-    c.scratch=72260
+    c.scratch=72248
     c.decoded=c.code+c.ram
     consts=dict((k,int(val,0)) for k,val in re.findall(r'priv const (\w+):u32 = (\w+)',(path/'source/firmware/release/src/main.blood').read_text()))
     c.stop=consts['STOP']
-    assert U.unpack_from(c.loader)[0]+10==c.stop
+    assert U.unpack_from(c.loader)[0]+254==c.stop
     assert len(c.table)==94 and D==consts['SRC'] and c.dest==consts['ALIAS'] and c.pool==consts['POOL'] and consts['SIZE']==len(c.decoded)
     assert LOW+len(c.loader)<=c.dest and len(c.loader)<=4096 and c.dest+len(c.code)<=D
     assert c.src+4<=c.stop<=D+len(c.data)<=WORK and 0<=len(c.data)-(c.stop-D)<4

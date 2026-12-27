@@ -2,7 +2,7 @@
 
 def pack(blob,pool,code,table,sites):
  low=0;scale=1;op=prev=pos=0;words=[];hist={};trail=[12,10,12,1,9,8]
- blob=bytes([(blob[0]+152)&255])+bytes(blob[1:])
+ blob=bytes([(blob[0]-152)&255])+bytes(blob[1:])
  seen=[]
  offset=0
  for i,v in enumerate(blob):
@@ -34,7 +34,7 @@ def pack(blob,pool,code,table,sites):
      scale<<=8
     stat=hist.setdefault((ctx,node),[0,0])
     ref=hist.setdefault((prior,node),[0,0])
-    cut=scale//(8*sum(stat)+34)*(8*stat[0]+1+(32*ref[0]+18)//(sum(ref)+1))
+    cut=scale//(8*sum(stat)+26)*(8*stat[0]+1+(24*ref[0]+14)//(sum(ref)+1))
     bit=(prev>>j)&1
     if bit: low+=cut; scale-=cut
     else: scale=cut
@@ -69,8 +69,8 @@ def unpack(b,size,pool,extent,table):
     while scale<16777216:
      scale=scale<<8;code=(code<<8)+b[p];p+=1
     j=primary+node*2;k=prior+node*2
-    bias=(32*hist[k]+18)//(1+hist[k]+hist[k+1])
-    cut=scale//(34+8*(hist[j]+hist[j+1]))*(8*hist[j]+1+bias)
+    bias=(24*hist[k]+14)//(1+hist[k]+hist[k+1])
+    cut=scale//(26+8*(hist[j]+hist[j+1]))*(8*hist[j]+1+bias)
     bit=int(code>=cut)
     if bit:code-=cut;scale-=cut
     else:scale=cut
@@ -86,7 +86,7 @@ def unpack(b,size,pool,extent,table):
    i+=3
    v+=15 if op==3 else -6
    assert v in range(256)
-  if not out:v=(v-152)&255
+  if not out:v=(v+152)&255
   out.append(v)
   if pos==6 and op in (1,5) and pool+2<=i<extent:
    pc=i-2

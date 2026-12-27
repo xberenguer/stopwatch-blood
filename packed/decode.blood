@@ -15,9 +15,9 @@ pub extern service Chip {
 // rows 88..93, and combines aligned entry and zero prediction into row 36.
 // It drops the 0xc0 special case. The final instruction and state checks
 // in the independent verification use the resulting fused representation.
-// The final pass biases both input bounds by ten bytes and loads
-// from cursor+10. The code register starts at zero.
-// Clearing finishes with both history and the first subtraction
+// The final pass biases both input bounds by 254 bytes and loads
+// from cursor+254. The code register starts at zero.
+// Clearing finishes with both history and the initial signed carry
 // register equal to TEMP. The host compensates the first pool byte.
 // The host places the temporary image immediately below 0x3fcae000.
 // In the tile range [0x3fcac000,0x3fcae000), bit 13 is always clear.

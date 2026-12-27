@@ -1,41 +1,41 @@
 {
   "status": "offline only",
   "payload_bytes": 7872,
-  "payload_sha256": "d539f36da0b33605ccfaf455ca7a5ad781d5f47d5a5626060e345fa1660173ff",
+  "payload_sha256": "dbb0b7de6784cd3cd9de4cb2ce047f96c4aa80d42aa0bcaa20be5333b63965d0",
   "image": {
-    "total_bytes": 5184,
-    "sha256": "2b8868db52041dd6b030f35261b083070c5b788f46228dd54b70d4dd12173994",
+    "total_bytes": 5168,
+    "sha256": "41e4f9a72930919f6a3f7eece8db0900605d61c9c778b2a578361f926e8c84e3",
     "parts": {
       "header_and_descriptors": 40,
-      "loader_including_literals": 516,
+      "loader_including_literals": 512,
       "raw_watch_data": 0,
       "history_selectors": 94,
-      "packed_stream": 4496,
+      "packed_stream": 4484,
       "data_padding": 2,
       "tail_padding": 3,
       "xor": 1,
       "sha256": 32
     },
     "sectors": 2,
-    "over_one_sector": 1088,
+    "over_one_sector": 1072,
     "optimized_rust_bytes": 9952,
-    "smaller_than_rust": 4768,
-    "smaller_than_fallback": 3008,
+    "smaller_than_rust": 4784,
+    "smaller_than_fallback": 3024,
     "invalid_images_rejected": 19
   },
   "stream": {
-    "table_sha256": "7389e625144a13460709153fe78d17ed2c9b2ebc9eb2893ee4f0113552d794e4",
-    "bytes": 4496,
-    "sha256": "74060837e894bdfeb1f469addbbfb6f0a4dfe68c9fd51f93226134917741ab35",
+    "table_sha256": "ee400b7a2f23ef1738ee74030afa7289875b32d85efa3c8d9ebf717b2d187f70",
+    "bytes": 4484,
+    "sha256": "479dde9e8678336e581695f80d48e46c0733e3852b7e100e644570abd12225d5",
     "restored_bytes": 7784,
-    "restored_sha256": "14cde22c036b0562bdc3160786b9949deb171a2aeda27ad194043962d9413027"
+    "restored_sha256": "c58dc88b9be38e1c24344cb6016b1f702d976b9433bfe225c004e5095f12622c"
   },
   "guard_checks": {
     "positive": 1,
-    "negative": 95,
-    "range_checks": 12,
+    "negative": 98,
+    "range_checks": 15,
     "checked_physical_bytes": 131072,
-    "staged_and_copied_sha256": "14cde22c036b0562bdc3160786b9949deb171a2aeda27ad194043962d9413027",
+    "staged_and_copied_sha256": "c58dc88b9be38e1c24344cb6016b1f702d976b9433bfe225c004e5095f12622c",
     "unchanged_destination_on_failure": true
   },
   "handoff": {
@@ -67,7 +67,7 @@
   },
   "behavior": {
     "cpu": {
-      "elf_sha256": "3baa880360dc3345658cca804648d5a2342c9b43f6cde068cc4057125445aa85",
+      "elf_sha256": "f4bb155b54c3557e88f063d274ffdc2ab3e4f506182d7b15bcc3e4a16771bcdf",
       "abi": "native",
       "entry": "0x403801f8",
       "guest_code_base": "0x3fc964e4",
@@ -82,7 +82,7 @@
       },
       "instructions_unchanged": true,
       "adjusted_code_pointers": 0,
-      "iram_sha256": "9c77e72f5af9b9fc4bc6d9d24e3ab8318ad9ac16e6a63302e6a23f5ed496d3b6",
+      "iram_sha256": "b3bc8d96c8bf23d92e4374c08c1d5c0a3609ecae4afe1acb088e713ac56e2052",
       "dram_sha256": "e2efec154b8757cf3b2c1ffeb71c5896c9e19ef3fb2c0399dd1b17d42da02127",
       "emulator": "Linux user-mode QEMU Xtensa dc233c",
       "scope": "Four exported CPU routines with scripted inputs. No board boot, display I/O or timing.",

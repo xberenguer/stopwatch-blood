@@ -138,6 +138,17 @@ fn previous(pc:u32)->u32 {
 // the jump after the length guard and the second copy address op.
 // A single ADDMI starts the biased input cursor from WORK.
 fn folded(pc:u32)->u32 {
+    let i=prior_offset(pc)
+    if i<0xc4 {return i}
+    if i==0xc4 {return i+2}
+    if i<=0x12b {return i+1}
+    if i<=0x130 {return i+4}
+    if i<=0x168 {return i+2}
+    if i<=0x171 {return i+1}
+    if i<=0x19b {return i-2}
+    i-3
+}
+fn prior_offset(pc:u32)->u32 {
     let i=previous(pc)
     if i<=0x1e {return i}
     if i<=0x24 {return 0x1e}
@@ -167,11 +178,11 @@ fn prefix(mut code:std.bytes.Bytes)->bool needs {std.sys.Stdio} {
     append_op(mut code,"addi.n",10,10,0,6)
 }
 fn transfer(mut code:std.bytes.Bytes)->bool needs {std.sys.Stdio} {
-    if code.len()!=0x1f4 {return false}
+    if code.len()!=0x1f1 {return false}
     if !append_op(mut code,"memw",0,0,0,0) {return false}
     if !append_op(mut code,"dsync",0,0,0,0) {return false}
     if !append_op(mut code,"isync",0,0,0,0) {return false}
-    if !append_op(mut code,"call8",0,0,0,0x66dc-0x1fd) {return false}
+    if !append_op(mut code,"call8",0,0,0,0x66dc-0x1fa) {return false}
     append_op(mut code,"j",0,0,0,0)
 }
 fn folded_skip(pc:u32)->bool {
@@ -198,18 +209,36 @@ fn fold_op(mut code:std.bytes.Bytes,pc:u32,k:str,d:u32,x:u32,y:u32,v:i32)->bool 
     if was==0x37 {
         if k!="l32r" || d!=2 {return false}
         if !append_op(mut code,"l32r",8,0,0,4-0x2a) {return false}
-        return append_op(mut code,"addmi",12,8,0,-9984)
+        return append_op(mut code,"addmi",12,8,0,-10240)
     }
     if was==0x3d {return k=="s32i.n" && d==9 && x==2 && append_op(mut code,k,10,8,0,0)}
     if was==0x3f {return k=="addi.n" && v==4 && append_op(mut code,k,8,8,0,4)}
     if was==0x41 {return k=="l32r" && d==3 && append_op(mut code,k,13,0,0,8-0x37)}
     if was==0x44 {return k=="bne" && append_op(mut code,k,8,13,0,-10)}
     if was==0xa8 {return k=="bgeu" && d==12 && x==2 && append_op(mut code,k,12,2,0,0x27-0x9e)}
-    if was==0xb1 {return k=="l8ui" && d==4 && x==12 && v==0 && append_op(mut code,k,d,x,0,10)}
-    // Propagate the negative of the signed quotient by 256.
+    if was==0xb1 {return k=="l8ui" && d==4 && x==12 && v==0 && append_op(mut code,k,d,x,0,254)}
+    let prev=prior_offset(pc)
+    // Both prior counters are live in a2 and a4. The prior address
+    // in a7 is dead until the quotient replaces the multiplier.
+    if prev==0xc1 {
+        if k!="slli" || d!=2 || x!=2 || v!=5 {return false}
+        if !append_op(mut code,"movi.n",7,0,0,24) {return false}
+        return append_op(mut code,"mull",2,2,7,0)
+    }
+    if prev==0xc4 {return k=="addi" && d==2 && x==2 && v==18 && append_op(mut code,"addi.n",2,2,0,14)}
+    // Shift -i for L32R and -i-1 for CALL8. The subsequent left
+    // shifts discard both high bits lost in the unsigned shift.
+    if prev==0x12b {
+        if k!="addi" || d!=5 || x!=3 || v!=-33 {return false}
+        if !append_op(mut code,"neg",11,2,0,0) {return false}
+        return append_op(mut code,k,d,x,y,v)
+    }
+    if prev==0x130 {return k=="addi.n" && d==11 && x==2 && v==3}
+    if prev==0x168 {return k=="sub" && d==5 && x==6 && y==13 && append_op(mut code,"add.n",5,6,13,0)}
+    // Store the low byte and propagate the signed quotient by 256.
     // The first pool byte always resets carry after the byte store.
     if was==0x17b {return k=="sub" && d==5 && x==7 && y==5 && append_op(mut code,"srai",13,5,0,8)}
-    if was==0x17e {return k=="srli" && d==13 && x==5 && v==8 && append_op(mut code,"neg",13,13,0,0)}
+    if was==0x17e {return k=="srli" && d==13 && x==5 && v==8}
     if at==0x5e {
         if k!="addi.n" || d!=3 || x!=2 || v!=14 {return false}
         return append_op(mut code,"addi",3,2,0,86)
@@ -217,7 +246,7 @@ fn fold_op(mut code:std.bytes.Bytes,pc:u32,k:str,d:u32,x:u32,y:u32,v:i32)->bool 
     if at==0x65 {return k=="slli" && d==2 && x==2 && v==4 && append_op(mut code,"addx2",3,2,3,0)}
     if at==0x68 {return k=="add.n" && d==3 && x==3 && y==2}
     // Preserve a5 through both address normalizations.
-    if at==0x14b {return k=="addi.n" && d==5 && x==2 && v==4 && append_op(mut code,k,11,2,0,4)}
+    if at==0x14b {return k=="addi.n" && d==5 && x==2 && v==4 && append_op(mut code,k,11,11,0,-1)}
     if at==0x14d {return k=="srli" && d==5 && x==5 && v==2 && append_op(mut code,k,11,11,0,2)}
     if at==0x150 {return k=="slli" && d==13 && x==5 && v==6 && append_op(mut code,k,13,11,0,6)}
     if at==0x156 {
@@ -246,7 +275,7 @@ fn fold_op(mut code:std.bytes.Bytes,pc:u32,k:str,d:u32,x:u32,y:u32,v:i32)->bool 
     if old==0x34 {return k=="entry" && d==1 && v==48}
     if old==0x1a9 {
         if k!="beqz.n" || d!=9 || v!=6 {return false}
-        return append_op(mut code,"bnez",9,0,0,0x200-0x19b)
+        return append_op(mut code,"bnez.n",9,0,0,0x1d2-0x199)
     }
     if old==0x1ab {return k=="movi.n" && d==2 && v==0}
     if old==0x208 {
@@ -289,7 +318,7 @@ fn fold_op(mut code:std.bytes.Bytes,pc:u32,k:str,d:u32,x:u32,y:u32,v:i32)->bool 
     if pc==0xba {return k=="addi" && d==2 && x==2 && v==16}
     if pc==0x100 {
         if k!="slli" || d!=4 || x!=4 || v!=3 {return false}
-        if !append_op(mut code,"movi.n",6,0,0,34) {return false}
+        if !append_op(mut code,"movi.n",6,0,0,26) {return false}
         return append_op(mut code,"addx8",4,4,6,0)
     }
     if pc==0x103 {return k=="addi" && d==4 && x==4 && v==34}
@@ -343,17 +372,17 @@ fn fold_op(mut code:std.bytes.Bytes,pc:u32,k:str,d:u32,x:u32,y:u32,v:i32)->bool 
         if k!="bne" || d!=2 || x!=6 || v!=-16 {return false}
         return append_op(mut code,"bnall",2,6,0,-16)
     }
-    // a12 equals STOP minus ten after the exact input length check.
+    // a12 equals STOP minus 254 after the exact input length check.
     if pc==0x1fb {
         if k!="l32r" || d!=3 || v!=-479 {return false}
-        return append_op(mut code,"addmi",3,12,0,-11520)
+        return append_op(mut code,"addmi",3,12,0,-11264)
     }
     let disp=v
     if k.starts_with("b") || k=="l32r" || k=="call8" || k=="j" {
         let dest=pc.to_i32()+v
         if dest<0 || dest==12 || dest==28 || folded_skip(dest.to_u32()) {return false}
         let target=separate(dest.to_u32())
-        if target==0x1ab {disp=0x200-pos.to_i32()}
+        if target==0x1ab {disp=0x1fd-pos.to_i32()}
         else {
             if (target>=0x1e && target<0x37) || target==0x1ad || target>=0x208 {return false}
             disp=folded(dest.to_u32()).to_i32()-pos.to_i32()
@@ -392,7 +421,7 @@ fn last_op(mut code:std.bytes.Bytes,p:u32,kind:str,rd:u32,rx:u32,ry:u32,delta:i3
     }
     if p==0xa7 {
         if k!="l8ui" || d!=2 || x!=2 || v!=0 {return false}
-        v=172
+        v=160
     }
     if p==0x170 {
         if k!="addi" || d!=5 || x!=3 || v!=-32 {return false}
@@ -620,11 +649,11 @@ fn compact_emit(mut code:std.bytes.Bytes,pc:u32,kind:str,rd:u32,rx:u32,ry:u32,im
 }
 
 fn output_code(img:Image,resume:u32,mut code:std.bytes.Bytes,mut symbols:std.bytes.Bytes,mut entry:u32)->bool needs {std.sys.Stdio} {
-    if img.pool.len()!=11 || img.pool[0]!=0x3fc991ee || img.pool[1]!=0x3fc9a754 ||
+    if img.pool.len()!=11 || img.pool[0]!=0x3fc991e2 || img.pool[1]!=0x3fc9a760 ||
        img.pool[2]!=0x3fcac198 || img.pool[3]!=0x3fc98000 || img.pool[4]!=13880 ||
        img.pool[5]!=0x3fcadd7e || img.pool[6]!=0x3fcadf4c || img.pool[10]!=0x3fc964e4 {return false}
     for j in 0..img.pool.len() {
-        if j==0 {code.push_u32_le(img.pool[j]-10)}
+        if j==0 {code.push_u32_le(img.pool[j]-254)}
         else if j!=3 && j!=4 && j!=5 && j!=6 && j!=10 {code.push_u32_le(img.pool[j])}
     }
     for b in img.bodies {
@@ -653,7 +682,5 @@ fn output_code(img:Image,resume:u32,mut code:std.bytes.Bytes,mut symbols:std.byt
             } else if !compact_emit(mut code,i.pc,i.kind,i.d,i.x,i.y,v) {return false}
         }
     }
-    if code.len()!=515 {return false}
-    code.push_byte(0)
-    entry==0x40380018 && img.next==580 && code.len()==516
+    entry==0x40380018 && img.next==580 && code.len()==512
 }

@@ -30,10 +30,10 @@ method=method.replace(step,step+'''
             self.visits+=1
             if self.visits==3:return [0]
         if k=='call8':
-            assert pc==512 and r[1]==STACK-32 and d==0x66dc
+            assert pc==509 and r[1]==STACK-32 and d==0x66dc
             return [1]
-        if k=='j' and pc==515:
-            assert d==512
+        if k=='j' and pc==512:
+            assert d==509
             return [0]''')
 shift="elif k=='srli':v=a>>y"
 assert method.count(shift)==1
@@ -54,9 +54,9 @@ p=cpu.Program(d/'load.elf',d/'load.map')
 entry=p.names['blood_entry']
 assert p.code==c.loader and p.ram==c.data
 assert p.ops[entry][1:4]==('entry',1,32)
-assert [k for k,v0 in p.ops.items() if v0[1]=='call8']==[509]
-assert p.ops[509][2]==c.dest-LOW+c.pool and p.ops[512][1:3]==('j',512)
-assert [p.ops[pc][1] for pc in (500,503,506)]==['memw','dsync','isync']
+assert [k for k,v0 in p.ops.items() if v0[1]=='call8']==[506]
+assert p.ops[506][2]==c.dest-LOW+c.pool and p.ops[509][1:3]==('j',509)
+assert [p.ops[pc][1] for pc in (497,500,503)]==['memw','dsync','isync']
 # Collect the independent model's complete sequence of selected rows.
 rows=[]
 src=inspect.getsource(model.unpack)
@@ -164,17 +164,17 @@ class Checked(cpu.CPU):
 # Exercise the production branch, with no observation adapter in the binary.
 # Perturb a single register before its comparison, then require three
 # consecutive visits to the same rejecting branch. No alias stores allowed.
-invalid=(0,9,10,11,c.src,c.src+1,c.src+3,c.src+4,(c.src+c.stop)//2,c.stop-1,c.stop+1,0xffffffff)
+invalid=(0,9,10,11,253,254,255,c.src,c.src+1,c.src+3,c.src+4,(c.src+c.stop)//2,c.stop-1,c.stop+1,0xffffffff)
 for end in (*invalid,c.stop):
  vm=Checked('empty' if end==c.stop else 'short')
- vm.injected=(end-10)&0xffffffff
+ vm.injected=(end-254)&0xffffffff
  vm.visits=0
  assert vm.run(entry,[])==[0] and vm.visits==3
  assert not vm.spills and vm.copy==vm.readback==vm.stage==vm.consumed==vm.ev==0
  assert (vm.clear,vm.row)==((c.scratch,1) if end==c.stop else (0,0))
  assert vm.phys[:WORK-LOW]==memory(c)[:WORK-LOW]
  assert vm.phys[STAGE-LOW:]==memory(c)[STAGE-LOW:]
-assert all(row!=c.stop-10 for row in range(len(c.table)))
+assert all(row!=c.stop-254 for row in range(len(c.table)))
 early=dict(invalid_limits=len(invalid),exhaustion=1,guard_visits_per_test=3,alias_bytes=0)
 results=[]
 for fault in ('none','checksum','readback'):
@@ -184,7 +184,7 @@ for fault in ('none','checksum','readback'):
  assert result==int(fault=='none')
  assert vm.ev==len(events)
  assert vm.row==len(rows) and vm.consumed==len(c.stream)
- assert vm.clear==72260 and vm.stage==vm.check==len(buf) and vm.inverse==3*462
+ assert vm.clear==72248 and vm.stage==vm.check==len(buf) and vm.inverse==3*462
  assert vm.phys[STAGE-LOW:STAGE-LOW+len(buf)]==c.decoded
  assert vm.copy==vm.readback==dict(none=len(buf),checksum=0,readback=4)[fault]
  dest=c.dest-LOW

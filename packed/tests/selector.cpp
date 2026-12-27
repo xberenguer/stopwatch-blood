@@ -37,7 +37,7 @@ std::vector<Event> groups[94];
 bool events(Raw raw) {
     unsigned prev = 0x3fcae000u - Total, state = 0;
     unsigned barriers = 0;
-    raw[0] = static_cast<Byte>(raw[0] + (prev & 255));
+    raw[0] = static_cast<Byte>(raw[0] - (prev & 255));
     for (int i = 0; i < Total; i++) {
         if (i == Pool)
             state = 15;
@@ -102,8 +102,8 @@ double score(int row, int a, int b) {
             unsigned bit = (e.nib >> j) & 1;
             unsigned idx = node * 2;
             unsigned z = p[idx], u = q[idx];
-            unsigned cut = (scale / (8 * (z + p[idx + 1]) + 34)) *
-                           (8 * z + 1 + (32 * u + 18) / (u + q[idx + 1] + 1));
+            unsigned cut = (scale / (8 * (z + p[idx + 1]) + 26)) *
+                           (8 * z + 1 + (24 * u + 14) / (u + q[idx + 1] + 1));
             scale = bit ? scale - cut : cut;
             node = idx + bit;
             p[node] += p[node] != 255;

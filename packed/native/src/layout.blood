@@ -444,15 +444,15 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
         6299802u64, 6305963u64, 6311595u64, 6316186u64, 6920242u64, 6929458u64, 6944818u64, 6946866u64
     ] {extra[item>>8]=(item&255).to_u32()}
     for word in [
-        0u64, 5u64, 2u64, 3u64, 4u64, 1u64, 6u64, 7u64, 8u64, 9u64, 10u64, 11u64, 12u64, 13u64, 14u64,
-        15u64, 16u64, 18u64, 111u64, 19u64, 20u64, 21u64, 22u64, 23u64, 24u64, 17u64, 26u64, 27u64, 28u64,
-        29u64, 30u64, 31u64, 32u64, 33u64, 34u64, 35u64, 36u64, 95u64, 38u64, 39u64, 40u64, 90u64, 42u64,
-        43u64, 44u64, 45u64, 46u64, 47u64, 48u64, 49u64, 50u64, 51u64, 52u64, 53u64, 54u64, 55u64, 56u64,
-        57u64, 58u64, 59u64, 60u64, 41u64, 62u64, 61u64, 64u64, 65u64, 66u64, 67u64, 69u64, 68u64, 70u64,
-        71u64, 72u64, 73u64, 74u64, 75u64, 76u64, 77u64, 78u64, 79u64, 80u64, 81u64, 82u64, 83u64, 84u64,
-        85u64, 86u64, 87u64, 88u64, 89u64, 37u64, 91u64, 92u64, 93u64, 107u64, 63u64, 96u64, 98u64, 97u64,
-        99u64, 100u64, 101u64, 102u64, 103u64, 104u64, 105u64, 106u64, 94u64, 108u64, 25u64, 110u64,
-        109u64, 112u64, 113u64, 121u64, 115u64, 116u64, 117u64, 118u64, 119u64, 120u64, 125u64, 122u64,
+        76u64, 119u64, 2u64, 3u64, 4u64, 90u64, 6u64, 7u64, 8u64, 9u64, 10u64, 11u64, 0u64, 15u64, 14u64,
+        13u64, 16u64, 18u64, 111u64, 19u64, 20u64, 21u64, 22u64, 23u64, 24u64, 17u64, 26u64, 27u64, 28u64,
+        63u64, 30u64, 31u64, 32u64, 33u64, 34u64, 35u64, 36u64, 95u64, 38u64, 39u64, 40u64, 5u64, 42u64,
+        75u64, 61u64, 45u64, 47u64, 91u64, 48u64, 49u64, 86u64, 51u64, 52u64, 53u64, 54u64, 55u64, 56u64,
+        57u64, 58u64, 59u64, 60u64, 12u64, 62u64, 41u64, 64u64, 50u64, 66u64, 81u64, 69u64, 68u64, 70u64,
+        71u64, 72u64, 73u64, 74u64, 43u64, 44u64, 77u64, 78u64, 109u64, 80u64, 65u64, 83u64, 82u64, 84u64,
+        85u64, 89u64, 87u64, 88u64, 37u64, 67u64, 46u64, 92u64, 93u64, 94u64, 29u64, 96u64, 97u64, 105u64,
+        106u64, 100u64, 101u64, 102u64, 103u64, 104u64, 98u64, 99u64, 108u64, 107u64, 25u64, 110u64,
+        79u64, 121u64, 113u64, 112u64, 115u64, 116u64, 117u64, 118u64, 120u64, 125u64, 1u64, 122u64,
         123u64, 124u64, 114u64
     ] {
         new_word[word]=output.len().to_u32()
@@ -578,10 +578,34 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
         5786873u64, 5790457u64, 5876907u64, 5880491u64, 6485027u64, 6488355u64, 6793251u64, 6799410u64,
         6799651u64, 6801458u64, 6807843u64
     ] {assignment[reg>>8]=(reg&255).to_u32()}
+    // Preserve the verified mapping for typed operations before the
+    // last pass. Literal targets are resolved at the emitted address.
+    let final_order=zeros(6940)
+    let final_regs=zeros(6940*4)
+    let final_count=0u32
+    for dest in [
+        24398760u64, 24447906u64, 39408342u64, 39457482u64, 39506640u64, 42456180u64, 42488894u64,
+        42538052u64, 42587210u64, 42636368u64, 42685526u64, 42734684u64, 42783842u64, 42833000u64,
+        42882158u64, 52254964u64, 52304106u64, 52353264u64, 63807090u64, 63839852u64, 64659162u64,
+        64691924u64, 79308256u64, 79341008u64, 79373780u64, 79422938u64, 92236800u64, 92285958u64,
+        92335098u64, 104198580u64, 104247726u64, 106689247u64, 112047472u64, 112096620u64
+    ] {final_order[dest>>14]=(dest&16383).to_u32()}
+    for change in [
+        889909u64, 892213u64, 904275u64, 910419u64, 913491u64, 916051u64, 927285u64, 1036324u64,
+        1039442u64, 1041700u64, 1042002u64, 1042177u64, 1044772u64, 1527881u64, 1531209u64, 1531649u64,
+        2177204u64, 2179764u64, 2483352u64, 2486424u64, 2522776u64, 2582729u64, 2584777u64, 2600393u64,
+        2608345u64, 2610649u64, 3039316u64, 3045460u64, 3239988u64, 3248180u64, 3376211u64, 3390521u64,
+        3392825u64, 3393107u64, 3393281u64, 3543109u64, 3546437u64, 4205635u64, 4208195u64, 4208385u64,
+        4256971u64, 4259019u64, 5263444u64, 5269588u64, 5876922u64, 5880506u64, 6485045u64, 6488373u64,
+        6575321u64, 6590169u64, 6957108u64, 6960692u64
+    ] {final_regs[change>>8]=(change&255).to_u32()}
     let consumed=zeros(6940)
     let issued=0u32
     while output.len()<6940 {
-        let final_pc=output.len()
+        let out_pc=output.len()
+        let shift2=final_order[out_pc]
+        let final_pc=if shift2==0 {out_pc} else {(shift2>>1).to_u64()}
+        if final_pc>=6940 {return false}
         let step=sequence[final_pc]
         let at_pc=if step==0 {final_pc} else {(step>>1).to_u64()}
         if at_pc>=6940 {return false}
@@ -638,7 +662,8 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
             } else if moved[target.to_u64()]!=0 {target=moved[target.to_u64()].to_i32()}
             if item!=0 && k!="l32r" {return false}
             if step!=0 && k!="l32r" {return false}
-            v=target-final_pc.to_i32()
+            if shift2!=0 && k!="l32r" {return false}
+            v=target-out_pc.to_i32()
         }
         let key=pos*4
         if key+3>=register_plan.len() {return false}
@@ -692,7 +717,33 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
             } else {return false}
             assignments+=1
         }
+        if (shift2&1)!=0 {
+            if !(k=="add.n" || k=="and" || k=="or" || k=="xor" || k=="minu" || k=="maxu" || k=="mull") {return false}
+            let temp=x
+            x=y
+            y=temp
+        }
+        let index3=out_pc*4
+        if index3+3>=final_regs.len() {return false}
+        let last_od=final_regs[index3]
+        let last_ox=final_regs[index3+1]
+        let last_oy=final_regs[index3+2]
+        if last_od!=0 {if d!=last_od>>4 {return false};d=last_od&15;final_count+=1}
+        if last_ox!=0 {if x!=last_ox>>4 {return false};x=last_ox&15;final_count+=1}
+        if last_oy!=0 {if y!=last_oy>>4 {return false};y=last_oy&15;final_count+=1}
+        if final_regs[index3+3]==1 {
+            if k=="beq" || k=="bne" || k=="bnone" || k=="bany" {
+                let a=d
+                d=x
+                x=a
+            } else if k=="add.n" || k=="and" || k=="or" || k=="xor" || k=="minu" || k=="maxu" || k=="mull" {
+                let a=x
+                x=y
+                y=a
+            } else {return false}
+            final_count+=1
+        }
         if !append_op(mut output,k,d,x,y,v) {return false}
     }
-    issued==2477 && output.len()==6940 && matched==429 && assignments==148
+    issued==2477 && output.len()==6940 && matched==429 && assignments==148 && final_count==52
 }
