@@ -673,6 +673,12 @@ S3_TEST_DIR="$work/sim" "$work/check"
 
 The expected result is 176 simulated runs and 10 boundary checks. The 11,504-byte [rollback fixture](flash/tests/rollback.bin) is a reference firmware file. It contains no device backup.
 
+## Reusing the compiler
+
+Start with the [eight-byte GPIO walkthrough](https://xn--sg8hhb.ws/projects/blood-xtensa/) or go straight to the [Xtensa encoder](native/src/encode.blood). The [compiler guide](native/README.md) describes the supported subset and the assumptions specific to this watch.
+
+My original contributions are public domain where I control the rights. You can reuse an individual example or a component. The [upstream MIT notice and third-party terms](THIRD_PARTY.md) still apply to the material they cover.
+
 ## Files
 
 The [release page](https://github.com/xberenguer/stopwatch-blood/releases/tag/v1.0.0) offers a playable stopwatch and a searchable byte viewer as optional offline HTML files, alongside the firmware, original source archive and checksums. Use [main](https://github.com/xberenguer/stopwatch-blood/tree/main) for the current USB programmer, tests and comparisons.
