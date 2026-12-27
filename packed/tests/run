@@ -1,0 +1,30 @@
+# Called by packed/build after compiling inside its private workspace.
+tests=packed/tests
+mkdir reports base/docs
+cp -R "$root/testing" "$root/font" base/
+cp "$root"/docs/{comparison,blood-cpu,rust-cpu}.json base/docs/
+(cd "$ref" && sha256sum --quiet -c "$root/testing/reference.sha256")
+ln -s "$ref" base/reference
+compile base/font fontpack
+./fontpack base/reference/assets generated.bin
+cmp generated.bin base/source/standard/masks.bin
+cmp image/load.bin "$tests/fixtures/packed.bin"
+
+# No guest code runs until both images, the generated maps and the source
+# traces agree with the pinned inputs.
+python3 -B "$tests/preflight.py"
+python3 -B "$tests/gnu.py" base base/reference watch.bin watch.bin.elf watch.bin.map --trace >reports/watch.json
+python3 -B "$tests/audit.py" watch.bin image >reports/loader.json
+"${CXX:-g++}" -std=c++17 -O3 "$tests/selector.cpp" -o selector
+./selector watch.bin image/load.bin
+python3 -B "$tests/bounds.py" watch.bin image >reports/bounds.json
+python3 -B "$tests/geometry.py" watch.bin >reports/geometry.json
+python3 -B "$tests/face.py" generated.bin watch.bin base/source/standard/src/main.blood >reports/face.json
+python3 -B "$tests/failures.py" "$tests" "$tests" fallback.bin watch.bin >reports/failures.json
+python3 -B "$tests/drawing.py" "$tests" "$tests" fallback.bin.elf fallback.bin.map watch.bin.elf watch.bin.map >reports/drawing.json
+python3 -B "$tests/peripheral.py" --checks "$tests" fallback.bin.elf fallback.bin.map watch.bin.elf watch.bin.map >reports/peripheral.json
+python3 -B "$tests/replay.py" watch.bin image "$tests" >reports/accesses.json
+cmp "$tests/accesses.json" reports/accesses.json
+python3 -B "$tests/verify.py" watch.bin image >reports/result.json
+cmp "$tests/expected.json" reports/result.json
+echo 'Passed offline build, bounds, replay, guarded handoff, CPU and pixel checks.'

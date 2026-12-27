@@ -1,0 +1,273 @@
+namespace xt
+
+struct Alloc {
+    loc:Vec<u32>, uses:Vec<u32>, space:u32=0
+}
+
+fn zeros(n:u64) -> Vec<u32> {
+    let v:Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n {v.push(0)}
+    v
+}
+
+// A register interfering with a live value gets a different color.
+// A call8 moves the window by eight, so only a2..a7 survive a call.
+// The unpack leaf may use a8 and a9 only after satisfying
+// the additional operand and ABI checks below. All other functions
+// keep a8 and a9 available as spill scratch registers.
+fn allocate(f:Func,mut a:Alloc)->bool {
+    let n=f.regs.to_u64()+1
+    let count=f.code.len()
+    if n>4096 || count==0 || count>8192 || f.stack>640 {return false}
+    let labels=zeros(8193)
+    let weight=zeros(n)
+    a.uses=zeros(n)
+    a.loc=zeros(n)
+    for i in 0..count {
+        let o=f.code[i]
+        if o.kind=="label" {
+            if o.imm>8192 || o.imm==0 || labels[o.imm.to_u64()]!=0 {return false}
+            labels[o.imm.to_u64()]=i.to_u32()+1
+        }
+        // ABI operands often need an extra move. Give their register
+        // preferences priority over ordinary local accesses.
+        let cost=if o.kind=="arg" || o.kind=="ret" || o.kind=="call" {3u32} else {1u32}
+        for r in [o.x,o.y,o.d,o.d2] {
+            if r>=n.to_u32() {return false}
+            weight[r.to_u64()]+=cost
+        }
+        for r in [o.x,o.y] {a.uses[r.to_u64()]+=1}
+        for r in o.args {
+            if r>=n.to_u32() || r==0 {return false}
+            weight[r.to_u64()]+=cost
+            a.uses[r.to_u64()]+=1
+        }
+    }
+    let live=zeros(n*(count+1))
+    let adj=zeros(n*n)
+    let across=zeros(n)
+    let changed=true
+    while changed {
+        changed=false
+        for step in 0..count {
+            let i=count-1-step
+            let o=f.code[i]
+            let t=i*n
+            let next=t+n
+            let alt=n*count
+            if o.kind=="jmp" || o.kind=="ret" || o.kind=="trap" {next=alt}
+            if o.kind=="jmp" || o.kind=="jz" || o.kind=="jnz" {
+                if o.imm>8192 || labels[o.imm.to_u64()]==0 {return false}
+                alt=(labels[o.imm.to_u64()].to_u64()-1)*n
+            }
+            let d=o.d.to_u64()
+            let e=o.d2.to_u64()
+            let call=o.kind=="call"
+            for r in 1..n {
+                if live[next+r]==0 && live[alt+r]==0 {continue}
+                // A copied value agrees with its source here. A later
+                // redefinition of either while the other is live adds an edge.
+                if d!=0 && r!=d && !(o.kind=="mov" && o.x.to_u64()==r) {adj[d*n+r]=1;adj[r*n+d]=1}
+                if e!=0 && r!=e {adj[e*n+r]=1;adj[r*n+e]=1}
+                if r==d || r==e {continue}
+                if call {across[r]=1}
+                if live[t+r]==0 {live[t+r]=1;changed=true}
+            }
+            for r in [o.x,o.y] {
+                if r!=0 && live[t+r.to_u64()]==0 {live[t+r.to_u64()]=1;changed=true}
+            }
+            for r in o.args {
+                if live[t+r.to_u64()]==0 {live[t+r.to_u64()]=1;changed=true}
+            }
+            if d!=0 && e!=0 {adj[d*n+e]=1;adj[e*n+d]=1}
+        }
+    }
+    // Allocate by estimated cost of spilling (including moves to and from
+    // ABI registers) per interference edge. The degree bias keeps short-lived
+    // single-use temporaries from taking priority over busy loop counters.
+    // Only six registers survive calls, so color call-live values early.
+    let priority=zeros(n)
+    for r in 1..n {
+        let degree=0u32
+        for x in 1..n {degree+=adj[r*n+x]}
+        // Loader-specific bias keeps more arithmetic intermediates in registers.
+        priority[r]=1+weight[r]*1024/(degree+12)+across[r]*2048
+    }
+    // Revisit each value once to capture preferences for copies whose
+    // other endpoint had not yet been colored. Keep ties stable.
+    for round in 1..(n*2-1) {
+        let best=0u64
+        if round>=n {best=round-n+1}
+        else {
+            for r in 1..n {
+                if a.loc[r]==0 && priority[r]>priority[best] {best=r}
+            }
+        }
+        let taken=0u32
+        for r in 1..n {
+            if adj[best*n+r]!=0 && a.loc[r]<16 {taken=taken | (1u32<<a.loc[r])}
+        }
+        let votes=[0i32;16]
+        for o in f.code {
+            if o.kind=="arg" && o.d.to_u64()==best && o.imm<6 {votes[2+o.imm.to_u64()]+=3}
+            if o.kind=="ret" {
+                if o.x.to_u64()==best {votes[2]+=3}
+                if o.y.to_u64()==best {votes[3]+=3}
+            }
+            if o.kind=="call" {
+                if o.d.to_u64()==best {votes[10]+=3}
+                if o.d2.to_u64()==best {votes[11]+=3}
+                for j in 0..o.args.len() {
+                    if o.args[j].to_u64()==best && j<6 {votes[10+j]+=3}
+                }
+            }
+            // A comparison can use a shorter sequence when its destination
+            // differs from both inputs. This is a preference only.
+            if comparison(o.kind)!="" {
+                for v in [o.x,o.y] {
+                    let w=if o.d.to_u64()==best {v} else if v.to_u64()==best {o.d} else {0}
+                    let g=a.loc[w.to_u64()]
+                    if g!=0 && g<16 {votes[g.to_u64()]-=4}
+                }
+            }
+            if o.kind=="mov" {
+                let v=if o.d.to_u64()==best {o.x} else if o.x.to_u64()==best {o.d} else {0}
+                let g=a.loc[v.to_u64()]
+                if g!=0 && g<16 {votes[g.to_u64()]+=3}
+            }
+        }
+        let old=a.loc[best]
+        let reg=if old<16 {old} else {0u32}
+        for k in [2u32,3,4,5,6,7,10,11,12,13,14,15,9,8] {
+            if (k==8 || k==9) && f.name!="release__unpack" {continue}
+            if k>=8 && across[best]!=0 {break}
+            if taken & (1u32<<k)==0 && (reg==0 || votes[k.to_u64()]>votes[reg.to_u64()]) {reg=k}
+        }
+        a.loc[best]=if reg==0 {16u32} else {reg}
+    }
+    // Assign unique slots only to values still spilled after recoloring.
+    a.space=(f.stack+3)&0xfffffffc
+    for r in 1..n {
+        if a.loc[r]>=16 {
+            a.loc[r]=16+a.space
+            a.space+=4
+            if a.space>1024 {return false}
+        }
+    }
+    if f.name=="release__unpack" {
+        let args=0u32
+        for o in f.code {
+            if o.kind=="arg" {
+                args+=1
+                if o.imm!=0 {return false}
+            }
+            if o.kind=="call" || o.d2!=0 || (o.kind=="ret" && o.y!=0) {return false}
+            if o.kind=="nop" {continue}
+            let d=a.loc[o.d.to_u64()]
+            let x=a.loc[o.x.to_u64()]
+            let y=a.loc[o.y.to_u64()]
+            // Scalar entry and return need at most one copy. MOV may
+            // spill directly from a register, or load into its output.
+            if o.kind=="mov" {
+                if x>=16 && d>=16 {return false}
+                continue
+            }
+            if d>=16 && o.kind!="arg" {return false}
+            if x>=16 || y>=16 {
+                if o.kind=="ret" {continue}
+                if o.kind!="addx2" || d<2 || d>=16 || d==x || d==y || (x>=16 && y>=16) {return false}
+            }
+            if o.kind=="load32" || o.kind=="load8" || o.kind=="load16" || o.kind=="read32" {
+                if o.imm>255 {return false}
+            }
+        }
+        if args!=1 {return false}
+    }
+    confirm(f,a,labels)
+}
+
+test "Coalescing stops when a later assignment changes a live copy" {
+    let f=Func {name:"copy",regs:3,code:Vec.new()}
+    f.code.push(Op {kind:"arg",d:1,args:Vec.new()})
+    f.code.push(Op {kind:"mov",d:2,x:1,args:Vec.new()})
+    f.code.push(Op {kind:"add",d:3,x:1,y:2,args:Vec.new()})
+    f.code.push(Op {kind:"ret",x:3,args:Vec.new()})
+    let a=Alloc {loc:Vec.new(),uses:Vec.new()}
+    assert allocate(f,mut a)
+    assert a.loc[1]==a.loc[2]
+    f.code[2]=Op {kind:"const",d:1,imm:7,args:Vec.new()}
+    f.code[3]=Op {kind:"add",d:3,x:1,y:2,args:Vec.new()}
+    f.code.push(Op {kind:"ret",x:3,args:Vec.new()})
+    assert allocate(f,mut a)
+    assert a.loc[1]!=a.loc[2]
+}
+
+test "Eight values crossing call8 need separate preserved registers or spill slots" {
+    let f=Func {name:"cross",regs:9,stack:13,code:Vec.new()}
+    for r in 1..9u32 {f.code.push(Op {kind:"const",d:r,imm:r,args:Vec.new()})}
+    f.code.push(Op {kind:"call",target:"other",args:Vec.new()})
+    f.code.push(Op {kind:"const",d:9,args:Vec.new()})
+    for r in 1..9u32 {f.code.push(Op {kind:"add",d:9,x:9,y:r,args:Vec.new()})}
+    f.code.push(Op {kind:"ret",x:9,args:Vec.new()})
+    let a=Alloc {loc:Vec.new(),uses:Vec.new()}
+    assert allocate(f,mut a)
+    assert a.space==24
+    for r in 1..9u64 {
+        let k=a.loc[r]
+        assert (k>=2 && k<=7) || k==32 || k==36
+        for x in 1..r {assert k!=a.loc[x]}
+    }
+}
+
+// Independent forward must-analysis. A virtual name stays available on
+// every incoming path only if no write or call clobbered its location.
+fn confirm(f:Func,a:Alloc,labels:[u32])->bool {
+    let n=a.loc.len()
+    let count=f.code.len()
+    let valid=zeros((count+1)*n)
+    let seen=zeros(count+1)
+    let out=zeros(n)
+    seen[0]=1
+    let changed=true
+    while changed {
+        changed=false
+        for i in 0..count {
+            if seen[i]==0 {continue}
+            let o=f.code[i]
+            let t=i*n
+            for r in [o.x,o.y] {if r!=0 && valid[t+r.to_u64()]==0 {return false}}
+            for r in o.args {if valid[t+r.to_u64()]==0 {return false}}
+            for r in 1..n {
+                out[r]=valid[t+r]
+                let loc=a.loc[r]
+                if loc<2 || ((loc==8 || loc==9) && f.name!="release__unpack") {return false}
+                if o.kind=="call" && loc>=8 && loc<16 {out[r]=0}
+                for d in [o.d,o.d2] {
+                    if d==0 || (o.kind=="arg" && a.uses[d.to_u64()]==0) {continue}
+                    if a.loc[d.to_u64()]!=loc {continue}
+                    if o.kind!="mov" || loc!=a.loc[o.x.to_u64()] {out[r]=0}
+                    if r==d.to_u64() {out[r]=1}
+                }
+            }
+            if o.kind=="ret" || o.kind=="trap" {continue}
+            let next=i+1
+            let alt=count
+            if o.kind=="jz" || o.kind=="jnz" || o.kind=="jmp" {
+                alt=labels[o.imm.to_u64()].to_u64()-1
+                if o.kind=="jmp" {next=count}
+            }
+            for target in [next,alt] {
+                if target==count {continue}
+                for r in 1..n {
+                    let pos=target*n+r
+                    if seen[target]==0 || (valid[pos]!=0 && out[r]==0) {
+                        valid[pos]=out[r]
+                        changed=true
+                    }
+                }
+                seen[target]=1
+            }
+        }
+    }
+    true
+}

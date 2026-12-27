@@ -1,0 +1,358 @@
+namespace bare
+
+// Direct mask ROM entry. The ROM supplies the initial windowed stack.
+pub extern service Chip {
+    fn sample(state:u32, stamp:u64, mask:u64, target:u32) = "step"
+    fn snapshot(mask:u32, failure:u32) -> u32 = "timer_low"
+    fn now() -> u64 = "now_us"
+    fn keys() -> u32 = "buttons"
+    fn dirty(previous:u32,current:u32) -> u32 = "dirty_tiles"
+    fn paint(rows:u32,tile:u32,fonts:u32,state:u32,pct:i32) = "paint_window"
+    fn init() = "panel_init"
+    fn hide() = "panel_hide"
+    fn show() = "panel_show"
+    fn send(tile:u32,words:u32,x:u32,y:u32,w:u32,h:u32) -> u32 = "panel_band"
+    fn inflate(dest:u32,cap:u32,src:u32,size:u32,flags:u32) -> u32 = "inflate_masks"
+    fn power() = "battery_init"
+    fn level() -> i32 = "battery_percent"
+    fn supply() -> i32 = "battery_only"
+    fn read(addr:u32) -> u32 = "read32"
+    fn write(addr:u32, value:u32) = "write32"
+    fn pin(pin:u32, mode:u32, mux:u32) = "prepare_pin"
+    fn delay_us(us:u32) = "delay_us"
+}
+
+// ESP32-S3, primary CPU. All settings are volatile. Disconnect peripheral IRQs before initializing hardware.
+priv const TIMER:u32 = 0x60023000
+priv const CLK0:u32 = 0x600c0018
+priv const RST0:u32 = 0x600c0020
+priv const CLK1:u32 = 0x600c001c
+priv const RST1:u32 = 0x600c0024
+
+@inline(never)
+fn end_watchdog(config:u32, protect:u32, keep:u32) -> bool needs { Chip } {
+    // Clear both the boot-only and ordinary enable bits. Keep the watchdog
+    // actions, timeouts and all unrelated fields intact.
+    let v = Chip.read(config)
+    Chip.write(protect,0x50d83aa1)
+    Chip.write(config,v & keep)
+    Chip.write(protect,0)
+    (Chip.read(config) | keep) == keep
+}
+
+@inline(never)
+fn cold_start() -> bool needs { Chip } {
+    // Disconnect 94 sources from the primary CPU. Skip reserved slots.
+    for source in 0..99u32 {
+        if source != 15 && source != 23 && source != 33 && source != 34 && source != 46 {
+            let addr = 0x600c2000u32 + source*4
+            Chip.write(addr,16)
+            if Chip.read(addr) & 31 != 16 { return false }
+        }
+    }
+    // Use the S3 SWD auto-feed mode. The SWD key differs from RTC/TIMG.
+    let swd = Chip.read(0x600080b4)
+    Chip.write(0x600080b8,0x8f1d312a)
+    Chip.write(0x600080b4,swd | 0x80000000)
+    Chip.write(0x600080b8,0)
+    let rtc = end_watchdog(0x60008098,0x600080b0,0x7fffefff)
+    // Open the APB gates for TIMG0, TIMG1 and SYSTIMER. No CPU clock change.
+    Chip.write(CLK0,Chip.read(CLK0) | 0x2000a000)
+    Chip.write(RST0,Chip.read(RST0) & 0xdfff5fff)
+    if Chip.read(CLK0) & 0x2000a000 != 0x2000a000 || Chip.read(RST0) & 0x2000a000 != 0 { return false }
+    let tg0 = end_watchdog(0x6001f048,0x6001f064,0x7fffbfff)
+    let tg1 = end_watchdog(0x60020048,0x60020064,0x7fffbfff)
+    if !rtc || !tg0 || !tg1 || Chip.read(0x600080b4) >> 31 == 0 { return false }
+    // USB serial/JTAG only. Never pulse reset, reroute pads or touch a FIFO.
+    if Chip.read(CLK1) & 0x400 == 0 { Chip.write(CLK1,Chip.read(CLK1) | 0x400) }
+    if Chip.read(RST1) & 0x400 != 0 { Chip.write(RST1,Chip.read(RST1) & 0xfffffbff) }
+    if Chip.read(CLK1) & 0x400 == 0 || Chip.read(RST1) & 0x400 != 0 { return false }
+    // Force the unit 0 clock, ignore core stalls. Confirm a working latch
+    // and a progressing counter across a 256 us SYSTIMER wait.
+    for attempt in 0..2u32 {
+        if attempt == 1 {
+            Chip.write(RST0,Chip.read(RST0) | 0x20000000)
+            Chip.write(RST0,Chip.read(RST0) & 0xdfffffff)
+        }
+        Chip.write(TIMER,(Chip.read(TIMER) & 0xe7ffffff) | 0x40000001)
+        let a = Chip.snapshot(0x7fffffff,0xffffffff)
+        if a == 0xffffffff { continue }
+        Chip.delay_us(256)
+        let b = Chip.snapshot(0x7fffffff,0xffffffff)
+        if b == 0xffffffff { continue }
+        let ticks = (b+0x80000000-a) & 0x7fffffff
+        // Reject ticks outside 3584..4864, including unsigned underflow.
+        if ticks.wrapping_sub(3584) <= 1280 { return true }
+    }
+    false
+}
+
+// Application RAM is disjoint from the IRAM alias, bootloader stack and ROM data.
+// Only these ranges are accessed. No heap, writable globals, PSRAM or CRT.
+priv const FONTS:u32 = 0x3fca0000
+priv const TILE:u32 = 0x3fcac000
+priv const STATE:u32 = 0x3fcb0000
+priv const LIVE:u32 = 0x3fcb0100
+priv const FRAME:u32 = 0x3fcb0120
+priv const ROWS:u32 = 0x3fcb1000
+
+
+fn setup_io() needs { Chip } {
+    // GPIO0 has a pull-up. GPIO3 has the board's external bias.
+    Chip.write(0x60004028,9)
+    Chip.write(0x60009004,0x1b00)
+    Chip.write(0x60009010,0x1a00)
+    // Keep touch reset and speaker enable low, as on the Rust watch.
+    Chip.write(0x6000400c,4)
+    Chip.write(0x60004018,0x4000)
+    Chip.pin(2,0,0x1800)
+    Chip.pin(46,0,0x1800)
+    Chip.write(0x60004024,4)
+    Chip.write(0x60004030,0x4000)
+}
+
+@inline(never)
+fn poll() needs { Chip } {
+    Chip.sample(STATE,Chip.now(),Chip.keys().to_u64(),LIVE)
+}
+
+// Mode 0 updates only digit tiles. Mode 1 also replaces labels and laps.
+// Mode 2 resets every pixel during startup and when changing screens.
+@inline(never)
+fn draw(pct:i32,mode:u32) needs { Chip } {
+    let mask = if mode == 2 { 0x3fffffffu32 } else if mode == 1 { 0x1fffff0u32 } else { Chip.dirty(FRAME,LIVE) }
+    for i in 0..6u32 { Chip.write(FRAME+i*4,Chip.read(LIVE+i*4)) }
+    for tile in 0..30u32 {
+        if mask & (1u32 << tile) == 0 { continue }
+        let y = tile*16
+        Chip.write(ROWS+2048,tile)
+        Chip.paint(ROWS,TILE,FONTS,FRAME,pct)
+        // Partial draws always send the clock first and labels second.
+        let x=182u32
+        let width=102u32
+        let h=16u32
+        if mode==2 {x=0; width=466; if tile==29 {h=2}}
+        loop {
+            let _=Chip.send(TILE,7456,x,y,width,h)
+            if mode!=1 || x==338 {break}
+            if x==182 {x=88; width=74} else {x=338; width=32}
+        }
+        poll()
+    }
+}
+
+@c_fn("blood_entry",signal_safe:true)
+pub fn entry() needs { Chip } {
+    if !cold_start() {
+        while true { Chip.delay_us(20000) }
+    }
+    setup_io()
+    for word in 0..1024u32 { Chip.write(STATE+word*4,0) }
+    // Seed both debounce inputs before sensor and panel initialization.
+    poll()
+    let n = Chip.inflate(FONTS,47259,0x3fc98000,824,0)
+    while n != 47259 {
+        Chip.delay_us(100000) }
+    Chip.power()
+    Chip.init()
+    poll()
+    draw(-1,2)
+    Chip.show()
+    let last = Chip.now()
+    let shown = 8u32
+    let laps = 0u32
+    while true {
+        poll()
+        let now = Chip.now()
+        let status = Chip.read(LIVE+20)
+        let screen = status >> 1
+        let lap = Chip.read(LIVE+16)
+        // Bit 3 distinguishes a zero face from a paused nonzero face.
+        let tag = if (Chip.read(LIVE) | Chip.read(LIVE+4)) == 0 {status | 8} else {status}
+        let changed = tag != shown || lap != laps
+        if screen == 0 {
+            if changed || (status == 1 && now-last >= 20000) {
+                draw(-1,if shown & 6 != 0 { 2 } else if changed { 1 } else { 0 })
+                if shown & 6 != 0 { Chip.show() }
+                last = now
+            }
+        } else if changed {
+            Chip.hide()
+            if screen == 3 {
+                let percent = Chip.level()
+                if percent >= 0 {
+                    draw(percent,2)
+                    if Chip.keys() & 2 != 0 { Chip.show() }
+                }
+            }
+        }
+        shown = tag
+        laps = lap
+        if screen == 1 {
+            off_screen()
+        } else {
+            Chip.delay_us(200)
+        }
+    }
+}
+pub fn main() { provide { Chip } { entry() } }
+
+
+
+// ESP32-S3 light sleep only. The caller owns both button interrupt fields and
+// the RTC alarm, runs entirely in SRAM, and disconnects peripheral interrupts. Do not call
+// while timing an interval or during an active transfer.
+priv const RTC_BASE:u32 = 0x60008000
+priv const RTC_GPIO:u32 = 0x60004000
+
+@inline
+pub fn rtc_inputs() -> u32 needs { Chip } {
+    Chip.keys() | (Chip.read(0x60038004) & 4)
+}
+
+// Hold TIME_UPDATE high across a slow-clock period. See esp-hal
+// rtc_cntl::time_since_boot_raw for the ESP32-S3 latch sequence.
+@inline(never)
+fn rtc_ticks() -> u64 needs { Chip } {
+    let select = Chip.read(RTC_BASE+0x0c) & 0x38000000
+    for i in 0..10u32 {
+        Chip.write(RTC_BASE+0x0c,select | 0x80000000)
+        Chip.delay_us(1)
+    }
+    let high = Chip.read(RTC_BASE+0x14) & 65535
+    (high.to_u64()<<32) | Chip.read(RTC_BASE+0x10).to_u64()
+}
+
+// All timers are in slow-clock ticks. The board normally uses RC_SLOW.
+// This is the only function that requests sleep. A held key or queued USB
+// packet aborts entry. GPIO and timer are both wake and rejection sources.
+@inline(never)
+fn rtc_request() -> u32 needs { Chip } {
+    let earliest = rtc_ticks()+8
+    Chip.delay_us(128)
+    let start = rtc_ticks()
+    // Both counters are 48-bit values. Smaller or backwards intervals
+    // become large unsigned differences and fail the same 8..40 test.
+    if start.wrapping_sub(earliest) > 32 { return 64 }
+    let target = start+81920u64
+    if target >> 48 != 0 { return 64 }
+    Chip.write(RTC_BASE+0x4c,0x403) // W1C only wake, reject and main timer
+    Chip.write(RTC_BASE+4,(target & 0xffffffffu64).to_u32())
+    Chip.write(RTC_BASE+8,(target >> 32).to_u32() | 0x10000)
+    let event = rtc_inputs()
+    if event != 0 || Chip.read(RTC_BASE+0x44) & 0x403 != 0 { return 64 | event }
+    let bridge = Chip.read(RTC_BASE+0x18) & 0x400000
+    Chip.write(RTC_BASE+0x18,bridge | 0x80000000)
+    // The RTC FSM stalls the CPU while asleep. This bound protects only
+    // against a failed request that leaves the CPU executing.
+    let attempts = 32768u32
+    while attempts != 0 {
+        attempts -= 1
+        let raw = Chip.read(RTC_BASE+0x44)
+        if raw & 2 != 0 { return 32 }
+        if raw & 1 != 0 {
+            let cause = Chip.read(RTC_BASE+0x130)
+            let result = (cause & 8) | ((cause & 4)<<2)
+            if result == 0 { return 64 }
+            return result
+        }
+    }
+    Chip.write(RTC_BASE+0x18,bridge)
+    128
+}
+
+// The release only requests the 81,920-tick battery interval.
+// Never arm a plain GPIO-only or deep sleep.
+@inline(never)
+fn rtc_light() -> u32 needs { Chip } {
+    let event = rtc_inputs()
+    if event != 0 { return 64 | event }
+    let options = Chip.read(RTC_BASE) & 0x7fffffff
+    let clock = Chip.read(RTC_BASE+0x74)
+    let digital = Chip.read(RTC_BASE+0x90)
+    let periph = Chip.read(RTC_BASE+0x88)
+    let reg = Chip.read(RTC_BASE+0x84)
+    let pin0 = Chip.read(RTC_GPIO+0x74)
+    let pin3 = Chip.read(RTC_GPIO+0x80)
+    // Decline conflicting force-down modes, a non-RC slow clock, an active
+    // sleep request, or another interrupt user on a button or RTC alarm.
+    if options & 0x1540 != 0 || clock & 0xca000000 != 0 ||
+       digital & 0x282008 != 0 || (periph >> 18) & 1 != 0 || reg & 0x40000000 != 0 ||
+       (pin0 | pin3) & 0x3e400 != 0 || Chip.read(RTC_BASE+0x18) >> 31 != 0 ||
+       Chip.read(RTC_BASE+0x40) & 0x403 != 0 { return 64 }
+    let sdio = Chip.read(RTC_BASE+0x7c)
+    let timing = Chip.read(RTC_BASE+0x1c)
+    let wake = Chip.read(RTC_BASE+0x3c)
+    let reject = Chip.read(RTC_BASE+0x68)
+    let oldlo = Chip.read(RTC_BASE+4)
+    let oldhi = Chip.read(RTC_BASE+8) & 65535
+    // Keep oscillator, regulator, PLL and analog clock support powered.
+    // No CPU clock switch, cache operations, SPI registers or voltage changes.
+    Chip.write(RTC_BASE,options | 0x2a80)
+    Chip.write(RTC_BASE+0x74,clock | 0x14008000)
+    Chip.write(RTC_BASE+0x84,reg | 0x80000000)
+    Chip.write(RTC_BASE+0x7c,sdio & 0xffdfffff)
+    Chip.write(RTC_BASE+0x88,periph & 0xffefffff)
+    // No digital, CPU, peripheral, BT or Wi-Fi power down. Keep memory up.
+    Chip.write(RTC_BASE+0x90,(digital & 0x07ffffff) | 16)
+    Chip.write(RTC_BASE+0x1c,timing | 1)
+    Chip.write(RTC_BASE+0x3c,(wake & 0x7fff) | 0x60000)
+    Chip.write(RTC_BASE+0x68,(reject & 0x80000fff) | 0x4000c000)
+    Chip.write(RTC_GPIO+0x4c,9)
+    Chip.write(RTC_GPIO+0x74,(pin0 & 0xfffff87f) | 0x2600) // GPIO0 low
+    Chip.write(RTC_GPIO+0x80,(pin3 & 0xfffff87f) | 0x2680) // GPIO3 high
+    let result = 64u32
+    if Chip.read(RTC_BASE+0x90) & 0xf8000010 == 16 &&
+       Chip.read(RTC_BASE+0x3c) >> 15 == 12 &&
+       Chip.read(RTC_BASE+0x68) & 0x7ffff000 == 0x4000c000 &&
+       Chip.read(RTC_BASE+0x1c) & 1 != 0 {
+        result = rtc_request()
+    }
+    // Disarm the comparator even after a rejection. Restore the original
+    // alarm target as disabled. Its enable field is write-only on the S3.
+    Chip.write(RTC_BASE+8,oldhi)
+    Chip.write(RTC_BASE+4,oldlo)
+    Chip.write(RTC_BASE+0x4c,0x403)
+    Chip.write(RTC_GPIO+0x74,pin0)
+    Chip.write(RTC_GPIO+0x80,pin3)
+    Chip.write(RTC_GPIO+0x4c,9)
+    Chip.write(RTC_BASE+0x68,reject)
+    Chip.write(RTC_BASE+0x3c,wake)
+    Chip.write(RTC_BASE+0x1c,timing)
+    Chip.write(RTC_BASE+0x90,digital)
+    Chip.write(RTC_BASE+0x88,periph)
+    Chip.write(RTC_BASE+0x7c,sdio)
+    Chip.write(RTC_BASE+0x84,reg)
+    Chip.write(RTC_BASE+0x74,clock)
+    Chip.write(RTC_BASE,options)
+    result | rtc_inputs()
+}
+
+// Charge-state checks continue while the display is off. A key first
+// returns through poll() so its debounced timestamp follows the same path.
+@inline(never)
+fn off_screen() needs { Chip } {
+    let last_active = Chip.now()
+    let next_check = last_active
+    while Chip.read(LIVE+20) == 2 {
+        poll()
+        if Chip.read(LIVE+20) != 2 { return }
+        let t = Chip.now()
+        if rtc_inputs() != 0 {
+            last_active = t
+        } else if t >= last_active+12000 && t >= next_check {
+            // Refresh on every attempt. Never suspend on USB or an I2C error.
+            if Chip.supply() == 1 && rtc_inputs() == 0 {
+                let event = rtc_light()
+                poll()
+                let returned = Chip.now()
+                last_active = returned
+                next_check = returned
+                if event & 224 != 0 { next_check += 250000 }
+            } else {
+                next_check = t+250000
+            }
+        }
+        Chip.delay_us(200)
+    }
+}

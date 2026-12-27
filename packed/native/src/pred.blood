@@ -1,0 +1,101 @@
+namespace xt
+
+// Return the encoded B4CONST or B4CONSTU selector, with 16 as failure.
+fn small_test(v:u32,uns:bool)->u32 {
+    if uns {
+        if v==32768 {return 0}
+        if v==65536 {return 1}
+    } else {
+        if v==0xffffffff {return 0}
+        if v==1 {return 1}
+    }
+    for i in 2..16u32 {
+        let table=[0u32,0,2,3,4,5,6,7,8,10,12,16,32,64,128,256]
+        if table[i.to_u64()]==v {return i}
+    }
+    16
+}
+
+// Fuse a one-use comparison followed by a branch. No value is moved
+// across an instruction that could clobber it. Keep the branch as a
+// normal control-flow edge in the allocator.
+fn predicates(mut f:Func) {
+    let n=f.regs.to_u64()+1
+    let def=defs(f)
+    let uses=zeros(n)
+    let site=zeros(n)
+    for i in 0..f.code.len() {
+        let o=f.code[i]
+        site[o.d.to_u64()]=i.to_u32()+1
+        for v in [o.x,o.y] {uses[v.to_u64()]+=1}
+        for v in o.args {uses[v.to_u64()]+=1}
+    }
+    let prev=0u64
+    let prev2=0u64
+    for i in 0..f.code.len() {
+        let o=f.code[i]
+        if o.kind=="nop" {continue}
+        if (o.kind=="jz" || o.kind=="jnz") && i>0 && prev<i {
+            let p=f.code[prev]
+            let k=p.kind
+            let rhs=p.y.to_u64()
+            if p.d==o.x && def[p.d.to_u64()]==1 && uses[p.d.to_u64()]==1 {
+                let cond=""
+                let bit=0u32
+                let src=p.x
+                let other=0u32
+                let skip=false
+                if (k=="ltu" || k=="geu" || k=="eq" || k=="ne") && def[rhs]==1 && site[rhs]!=0 {
+                    let l=f.code[site[rhs].to_u64()-1]
+                    let selector=small_test(l.imm,k=="ltu" || k=="geu")
+                    if l.kind=="const" && selector<16 {
+                        cond=if k=="ltu" {"bltui"} else if k=="geu" {"bgeui"} else if k=="eq" {"beqi"} else {"bnei"}
+                        bit=selector
+                    }
+                } else if (k=="eq0" || k=="ne0") && prev2<prev {
+                    let q=f.code[prev2]
+                    let r=q.y.to_u64()
+                    if q.d==p.x && uses[q.d.to_u64()]==1 && def[q.d.to_u64()]==1 &&
+                       (q.kind=="and" || (q.kind=="mask" && q.imm==1)) {
+                        let v=if q.kind=="mask" {1u32} else {0u32}
+                        if r!=0 && def[r]==1 && site[r]!=0 {
+                            let c=f.code[site[r].to_u64()-1]
+                            if c.kind=="const" {v=c.imm}
+                        }
+                        if v!=0 && (v&(v-1))==0 {
+                            while 1u32<<bit!=v {bit+=1}
+                            cond=if k=="eq0" {"bbci"} else {"bbsi"}
+                        } else {
+                            cond=if k=="eq0" {"bnone"} else {"bany"}
+                            other=q.y
+                        }
+                        src=q.x
+                        skip=true
+                    }
+                }
+                if cond!="" {
+                    let which=if o.kind=="jz" {inverse(cond)} else {cond.clone()}
+                    let target=o.imm
+                    f.code[i]=Op {kind:"jnz",x:src,y:other,imm:target,target:move which,d2:0,args:Vec.new()}
+                    // The encoded selector is carried by a synthetic operation,
+                    // consumed together with the following jump.
+                    f.code[prev]=Op {kind:"pred",imm:bit,args:Vec.new()}
+                    if skip {f.code[prev2]=Op {kind:"nop",args:Vec.new()}}
+                }
+            }
+        }
+        prev2=prev
+        prev=i
+    }
+    let used=zeros(n)
+    for o in f.code {
+        for v in [o.x,o.y] {used[v.to_u64()]+=1}
+        for v in o.args {used[v.to_u64()]+=1}
+    }
+    for i in 0..f.code.len() {
+        let o=f.code[i]
+        if o.kind=="const" && used[o.d.to_u64()]==0 {
+            f.code[i]=Op {kind:"nop",args:Vec.new()}
+        }
+    }
+}

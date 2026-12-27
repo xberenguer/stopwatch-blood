@@ -1,0 +1,652 @@
+namespace xt
+
+// Node 0 is reserved for absent children. Every other ID indexes Tree.nodes.
+// text stores a name, operator, literal or label, and ty is the exact type
+// spelling with whitespace removed. extra names an exported or external symbol.
+pub struct Node {
+    kind:str = ""
+    text:str = ""
+    ty:str = ""
+    extra:str = ""
+    a:u64 = 0
+    b:u64 = 0
+    c:u64 = 0
+    kids:Vec<u64> = []
+    pkg:str = ""
+    line:u64 = 0
+}
+
+pub struct Tree {
+    nodes:Vec<Node> = []
+    roots:Vec<u64> = []
+}
+
+// The frontend is deliberately limited to the watch's scalar, record and
+// array subset. No fallback to an installed compiler or emitted IR.
+priv struct PToken { kind:u8, text:str, line:u64, suffix:str="" }
+priv struct PCursor {
+    toks:Vec<PToken> = []
+    at:u64 = 0
+    line:u64 = 1
+    pkg:str
+}
+priv struct PError { want:str }
+
+priv fn p_alpha(c:u8) -> bool {
+    (c>='a' && c<='z') || (c>='A' && c<='Z') || c=='_'
+}
+priv fn p_digit(c:u8) -> bool { c>='0' && c<='9' }
+priv fn p_hex(c:u8) -> bool {
+    p_digit(c) || (c>='a' && c<='f') || (c>='A' && c<='F')
+}
+priv fn p_pair(s:str) -> bool {
+    s=="==" || s=="!=" || s=="<=" || s==">=" || s=="<<" || s==">>" ||
+    s=="&&" || s=="||" || s=="->" || s==".." || s=="+=" || s=="-="
+}
+priv fn p_scalar(s:str) -> bool {
+    s=="u8" || s=="u16" || s=="u32" || s=="u64" || s=="i32"
+}
+priv fn p_lex(src:str,mut p:PCursor) -> bool {
+    if src.len()>262144 { return false }
+    let pos=0u64
+    while pos<src.len() {
+        let lo=pos
+        let c=src.byte(pos)
+        pos+=1
+        if c==10 { p.line+=1; continue }
+        if c==32 || c==9 || c==13 { continue }
+        if c=='/' && pos<src.len() && src.byte(pos)=='/' {
+            while pos<src.len() && src.byte(pos)!=10 { pos+=1 }
+            continue
+        }
+        if p.toks.len()>50000 {return false}
+        let kind:u8='p'
+        if p_alpha(c) {
+            kind='i'
+            while pos<src.len() && (p_alpha(src.byte(pos)) || p_digit(src.byte(pos))) {pos+=1}
+        } else if p_digit(c) {
+            let hex=c=='0' && pos<src.len() && src.byte(pos)=='x'
+            if hex { pos+=1 }
+            let begin=if hex {pos} else {lo}
+            while pos<src.len() && (p_digit(src.byte(pos)) || (hex && p_hex(src.byte(pos)))) {pos+=1}
+            if pos==begin || pos-begin>20 || (hex && pos-begin>16) {return false}
+            let value=src[lo..pos].clone()
+            let digit_end=pos
+            let suffix=pos
+            while pos<src.len() && (p_alpha(src.byte(pos)) || p_digit(src.byte(pos))) {pos+=1}
+            let ty=src[suffix..pos].clone()
+            if ty!="" && !p_scalar(ty) {return false}
+            if !p_check_digits(src[begin..digit_end],hex,ty) {return false}
+            p.toks.push(PToken {kind:'n',text:move value,suffix:move ty,line:p.line})
+            continue
+        } else if c=='"' {
+            let start=pos
+            while pos<src.len() && src.byte(pos)!='"' {
+                let b=src.byte(pos)
+                if b<32 || b>126 || b==92 || b=='$' {return false}
+                pos+=1
+            }
+            if pos>=src.len() {return false}
+            p.toks.push(PToken {kind:'s',text:src[start..pos].clone(),line:p.line})
+            pos+=1
+            continue
+        } else {
+            if c>127 || !"@(){}[]:;,.+-*/%&|^!=<>~".contains(src[lo..pos]) {return false}
+            if pos<src.len() && src.byte(pos)<128 && p_pair(src[lo..pos+1]) {pos+=1}
+        }
+        p.toks.push(PToken {kind:kind,text:src[lo..pos].clone(),line:p.line})
+    }
+    p.toks.push(PToken {kind:0,text:"",line:p.line})
+    true
+}
+
+priv fn p_line(p:PCursor) -> u64 {p.toks[p.at].line}
+priv fn p_is(p:PCursor,s:str) -> bool {
+    p.toks[p.at].kind!='s' && p.toks[p.at].text==s
+}
+priv fn p_take(mut p:PCursor,s:str) -> bool {
+    if !p_is(p,s) {return false}
+    p.at+=1
+    true
+}
+priv fn p_need(mut p:PCursor,s:str) fails { PError } {
+    if !p_take(mut p,s) {fail PError {want:s.clone()}}
+}
+priv fn p_name(mut p:PCursor) -> str fails { PError } {
+    if p.toks[p.at].kind!='i' {fail PError {want:"identifier"}}
+    let word=p.toks[p.at].text.clone()
+    p.at+=1
+    word
+}
+priv fn p_string(mut p:PCursor) -> str fails { PError } {
+    if p.toks[p.at].kind!='s' {fail PError {want:"quoted symbol"}}
+    let s=p.toks[p.at].text.clone()
+    p.at+=1
+    s
+}
+priv fn p_ty(mut p:PCursor) -> str fails { PError } {
+    if !p_take(mut p,"[") {return p_name(mut p)?}
+    let ty=p_name(mut p)?
+    if !p_scalar(ty) {fail PError {want:"scalar array element"}}
+    if p_take(mut p,"]") {return "[$ty]"}
+    p_need(mut p,";")?
+    if p.toks[p.at].kind!='n' || p.toks[p.at].suffix!="" {fail PError {want:"array length"}}
+    let count=p.toks[p.at].text.clone()
+    p.at+=1
+    p_need(mut p,"]")?
+    "[$ty;$count]"
+}
+priv fn p_add(mut t:Tree,p:PCursor,move n:Node) -> u64 {
+    let id=t.nodes.len()
+    n.pkg=p.pkg.clone()
+    if n.line==0 {n.line=p_line(p)}
+    t.nodes.push(move n)
+    id
+}
+priv fn p_bp(s:str) -> u64 {
+    if s=="||" {return 1}
+    if s=="&&" {return 2}
+    if s=="==" || s=="!=" || s=="<" || s=="<=" || s==">" || s==">=" {return 3}
+    if s=="|" {return 4}
+    if s=="^" {return 5}
+    if s=="&" {return 6}
+    if s=="<<" || s==">>" {return 7}
+    if s=="+" || s=="-" {return 8}
+    if s=="*" || s=="/" || s=="%" {return 9}
+    0
+}
+priv fn p_record(t:Tree,p:PCursor,name:str) -> bool {
+    for r in t.roots {
+        if t.nodes[r].kind=="struct" && t.nodes[r].pkg==p.pkg && t.nodes[r].text==name {return true}
+    }
+    false
+}
+
+priv fn p_atom(mut p:PCursor,mut t:Tree,d:u64) -> u64 fails { PError } {
+    let line=p_line(p)
+    let kind=p.toks[p.at].kind
+    if kind=='s' {
+        let s=p_string(mut p)?
+        return p_add(mut t,p,Node {kind:"str",text:move s,line:line})
+    }
+    if kind=='n' {
+        let ty=p.toks[p.at].suffix.clone()
+        let text=p.toks[p.at].text.clone()
+        p.at+=1
+        return p_add(mut t,p,Node {kind:"int",text:move text,ty:move ty,line:line})
+    }
+    if p_take(mut p,"(") {
+        let id=p_expr(mut p,mut t,1,d+1)?
+        p_need(mut p,")")?
+        return id
+    }
+    if p_take(mut p,"[") {
+        let n=Node {kind:"array",line:line}
+        n.kids.push(p_expr(mut p,mut t,1,d+1)?)
+        if p_take(mut p,";") {
+            n.a=p_expr(mut p,mut t,1,d+1)?
+        } else {
+            while p_take(mut p,",") {
+                if p_is(p,"]") {break}
+                n.kids.push(p_expr(mut p,mut t,1,d+1)?)
+            }
+        }
+        p_need(mut p,"]")?
+        return p_add(mut t,p,move n)
+    }
+    if p_take(mut p,"if") {
+        let n=Node {kind:"if",line:line}
+        n.a=p_expr(mut p,mut t,1,d+1)?
+        n.b=p_block(mut p,mut t,d+1)?
+        if p_take(mut p,"else") {
+            if p_is(p,"if") {n.c=p_expr(mut p,mut t,1,d+1)?}
+            else {n.c=p_block(mut p,mut t,d+1)?}
+        }
+        return p_add(mut t,p,move n)
+    }
+    if p_is(p,"!") || p_is(p,"-") || p_is(p,"~") || p_is(p,"mut") {
+        let op=p.toks[p.at].text.clone()
+        p.at+=1
+        let id=p_expr(mut p,mut t,10,d+1)?
+        return p_add(mut t,p,Node {kind:"unary",text:move op,a:id,line:line})
+    }
+    let name=p_name(mut p)?
+    if name=="true" || name=="false" {
+        return p_add(mut t,p,Node {kind:"bool",text:move name,ty:"bool",line:line})
+    }
+    if p_is(p,"{") && p_record(t,p,name) {
+        p.at+=1
+        let init=Node {kind:"init",text:move name,line:line}
+        while !p_is(p,"}") {
+            let member=Node {kind:"field",line:p_line(p)}
+            member.text=p_name(mut p)?
+            p_need(mut p,":")?
+            member.a=p_expr(mut p,mut t,1,d+1)?
+            init.kids.push(p_add(mut t,p,move member))
+            if !p_take(mut p,",") {break}
+        }
+        p_need(mut p,"}")?
+        return p_add(mut t,p,move init)
+    }
+    p_add(mut t,p,Node {kind:"id",text:move name,line:line})
+}
+
+priv fn p_expr(mut p:PCursor,mut t:Tree,min:u64,d:u64) -> u64 fails { PError } {
+    if d>96 {fail PError {want:"shallower expression"}}
+    let left=p_atom(mut p,mut t,d)?
+    while p.toks[p.at].kind=='p' && p_line(p)==p.toks[p.at-1].line {
+        let line=p_line(p)
+        if p_take(mut p,"(") {
+            let call=Node {kind:"call",a:left,line:line}
+            while !p_is(p,")") {
+                call.kids.push(p_expr(mut p,mut t,1,d+1)?)
+                if !p_take(mut p,",") {break}
+            }
+            p_need(mut p,")")?
+            left=p_add(mut t,p,move call)
+        } else if p_take(mut p,".") {
+            let name=p_name(mut p)?
+            left=p_add(mut t,p,Node {kind:"member",text:move name,a:left,line:line})
+        } else if p_take(mut p,"[") {
+            let sub=p_expr(mut p,mut t,1,d+1)?
+            p_need(mut p,"]")?
+            left=p_add(mut t,p,Node {kind:"index",a:left,b:sub,line:line})
+        } else {
+            let prec=p_bp(p.toks[p.at].text)
+            if prec<min {break}
+            let op=p.toks[p.at].text.clone()
+            p.at+=1
+            let right=p_expr(mut p,mut t,prec+1,d+1)?
+            left=p_add(mut t,p,Node {kind:"binary",text:move op,a:left,b:right,line:line})
+        }
+    }
+    left
+}
+
+priv fn p_statement(mut p:PCursor,mut t:Tree,d:u64) -> u64 fails { PError } {
+    let line=p_line(p)
+    if p_take(mut p,"let") {
+        let n=Node {kind:"let",line:line}
+        n.text=p_name(mut p)?
+        if p_take(mut p,":") {n.ty=p_ty(mut p)?}
+        p_need(mut p,"=")?
+        n.a=p_expr(mut p,mut t,1,d+1)?
+        return p_add(mut t,p,move n)
+    }
+    if p_take(mut p,"for") {
+        let n=Node {kind:"for",line:line}
+        n.text=p_name(mut p)?
+        p_need(mut p,"in")?
+        n.a=p_expr(mut p,mut t,1,d+1)?
+        p_need(mut p,"..")?
+        n.b=p_expr(mut p,mut t,1,d+1)?
+        n.c=p_block(mut p,mut t,d+1)?
+        return p_add(mut t,p,move n)
+    }
+    if p_is(p,"while") || p_is(p,"loop") {
+        let forever=p_is(p,"loop")
+        p.at+=1
+        let n=Node {kind:"while",line:line}
+        if forever {n.a=p_add(mut t,p,Node {kind:"bool",text:"true",ty:"bool",line:line})}
+        else {n.a=p_expr(mut p,mut t,1,d+1)?}
+        n.b=p_block(mut p,mut t,d+1)?
+        return p_add(mut t,p,move n)
+    }
+    if p_take(mut p,"return") {
+        let n=Node {kind:"return",line:line}
+        if p_line(p)==line && !p_is(p,"}") && !p_is(p,";") {
+            n.a=p_expr(mut p,mut t,1,d+1)?
+        }
+        return p_add(mut t,p,move n)
+    }
+    if p_is(p,"continue") || p_is(p,"break") {
+        let name=p_name(mut p)?
+        return p_add(mut t,p,Node {kind:move name,line:line})
+    }
+    let id=p_expr(mut p,mut t,1,d+1)?
+    if p_is(p,"=") || p_is(p,"+=") || p_is(p,"-=") {
+        let op=p.toks[p.at].text.clone()
+        p.at+=1
+        let rhs=p_expr(mut p,mut t,1,d+1)?
+        return p_add(mut t,p,Node {kind:"assign",text:move op,a:id,b:rhs,line:line})
+    }
+    id
+}
+
+priv fn p_block(mut p:PCursor,mut t:Tree,d:u64) -> u64 fails { PError } {
+    if d>96 {fail PError {want:"shallower block"}}
+    let n=Node {kind:"block",line:p_line(p)}
+    p_need(mut p,"{")?
+    while !p_take(mut p,"}") {
+        let id=p_statement(mut p,mut t,d+1)?
+        n.kids.push(id)
+        if p_take(mut p,";") {continue}
+        if !p_is(p,"}") && p_line(p)==p.toks[p.at-1].line {fail PError {want:"statement boundary"}}
+    }
+    p_add(mut t,p,move n)
+}
+
+// A function and an extern both carry parameters in kids and the return
+// type in ty. The external name is separate from the local spelling.
+priv fn p_members(mut p:PCursor,mut t:Tree,mut n:Node,fields:bool) fails { PError } {
+    let close=if fields {"}"} else {")"}
+    p_need(mut p,if fields {"{"} else {"("})?
+    while !p_is(p,close) {
+        let item=Node {kind:if fields {"field"} else {"param"},line:p_line(p)}
+        if !fields && p_take(mut p,"mut") {item.b=1}
+        item.text=p_name(mut p)?
+        for id in n.kids {
+            if t.nodes[id].text==item.text {fail PError {want:"unique field or argument name"}}
+        }
+        p_need(mut p,":")?
+        item.ty=p_ty(mut p)?
+        if fields && p_take(mut p,"=") {item.a=p_expr(mut p,mut t,1,0)?}
+        n.kids.push(p_add(mut t,p,move item))
+        if !p_take(mut p,",") {break}
+    }
+    p_need(mut p,close)?
+    if !fields && p_take(mut p,"->") {n.ty=p_ty(mut p)?}
+}
+
+priv fn p_root(mut t:Tree,p:PCursor,move n:Node) fails { PError } {
+    for id in t.roots {
+        if t.nodes[id].pkg==p.pkg && t.nodes[id].text==n.text {fail PError {want:"unique declaration"}}
+        if n.kind=="fn" && n.extra!="" && t.nodes[id].kind=="fn" && t.nodes[id].extra==n.extra {
+            fail PError {want:"unique export"}
+        }
+    }
+    let root=p_add(mut t,p,move n)
+    t.roots.push(root)
+}
+
+priv fn p_service(mut p:PCursor,mut t:Tree) fails { PError } {
+    p_need(mut p,"service")?
+    let service=p_name(mut p)?
+    p_need(mut p,"{")?
+    while !p_take(mut p,"}") {
+        let n=Node {kind:"extern",line:p_line(p)}
+        p_need(mut p,"fn")?
+        let op=p_name(mut p)?
+        n.text="$service.$op"
+        p_members(mut p,mut t,mut n,false)?
+        p_need(mut p,"=")?
+        n.extra=p_string(mut p)?
+        if n.extra=="" {fail PError {want:"external symbol"}}
+        p_root(mut t,p,move n)?
+    }
+}
+
+// The desktop smoke-test main is outside the firmware call graph. Balance
+// its braces without parsing its provider blocks into executable code.
+priv fn p_skip_main(mut p:PCursor) fails { PError } {
+    p_need(mut p,"{")?
+    let nesting=1u64
+    while nesting>0 {
+        if p.toks[p.at].kind==0 {fail PError {want:"closing brace of main"}}
+        if p_is(p,"{") {nesting+=1}
+        if p_is(p,"}") {nesting-=1}
+        p.at+=1
+    }
+}
+
+priv fn p_unit(mut p:PCursor,mut t:Tree,space:str) fails { PError } {
+    p_need(mut p,"namespace")?
+    p_need(mut p,space)?
+    while p.toks[p.at].kind!=0 {
+        let symbol=""
+        let record=false
+        let function=false
+        while p_take(mut p,"@") {
+            if p_take(mut p,"c_fn") {
+                if symbol!="" {fail PError {want:"single export name"}}
+                function=true
+                p_need(mut p,"(")?
+                symbol=p_string(mut p)?
+                if symbol=="" {fail PError {want:"export symbol"}}
+                p_need(mut p,",")?
+                p_need(mut p,"signal_safe")?
+                p_need(mut p,":")?
+                p_need(mut p,"true")?
+                p_need(mut p,")")?
+            } else if p_take(mut p,"inline") {
+                function=true
+                if p_take(mut p,"(") {p_need(mut p,"never")?;p_need(mut p,")")?}
+            } else if p_take(mut p,"repr") {
+                record=true
+                p_need(mut p,"(")?
+                p_need(mut p,"C")?
+                p_need(mut p,")")?
+            } else if p_take(mut p,"derive") {
+                record=true
+                p_need(mut p,"(")?
+                p_need(mut p,"Copy")?
+                p_need(mut p,")")?
+            } else {fail PError {want:"known watch attribute"}}
+        }
+        if !p_take(mut p,"pub") {let _=p_take(mut p,"priv")}
+        let line=p_line(p)
+        if record && !p_is(p,"struct") {fail PError {want:"struct"}}
+        if function && !p_is(p,"fn") {fail PError {want:"function"}}
+        if p_take(mut p,"extern") {
+            p_service(mut p,mut t)?
+        } else if p_take(mut p,"struct") {
+            let n=Node {kind:"struct",line:line}
+            n.text=p_name(mut p)?
+            p_members(mut p,mut t,mut n,true)?
+            p_root(mut t,p,move n)?
+        } else if p_take(mut p,"const") {
+            let n=Node {kind:"const",line:line}
+            n.text=p_name(mut p)?
+            p_need(mut p,":")?
+            n.ty=p_ty(mut p)?
+            p_need(mut p,"=")?
+            n.a=p_expr(mut p,mut t,1,0)?
+            p_root(mut t,p,move n)?
+        } else if p_take(mut p,"fn") {
+            let n=Node {kind:"fn",line:line,extra:move symbol}
+            n.text=p_name(mut p)?
+            p_members(mut p,mut t,mut n,false)?
+            if p_take(mut p,"needs") {
+                p_need(mut p,"{")?
+                let _=p_name(mut p)?
+                p_need(mut p,"}")?
+            }
+            if n.text=="main" {
+                if n.extra!="" || n.kids.len()!=0 {fail PError {want:"unexported parameterless host main"}}
+                p_skip_main(mut p)?
+            } else {
+                n.a=p_block(mut p,mut t,0)?
+                p_root(mut t,p,move n)?
+            }
+        } else {fail PError {want:"watch declaration"}}
+    }
+}
+
+priv fn p_file(path:str,pkg:str,space:str,mut tree:Tree) -> bool needs {std.sys.Fs,std.sys.Stdio} {
+    let text=std.sys.Fs.read_text(path) ?? {
+        std.sys.Stdio.eprintln("Cannot read $path")
+        return false
+    }
+    let p=PCursor {pkg:pkg.clone()}
+    if !p_lex(text,mut p) {
+        std.sys.Stdio.eprintln("$path:${p.line} invalid token")
+        return false
+    }
+    try { p_unit(mut p,mut tree,space)?; true } catch {
+        PError {want} => {
+            std.sys.Stdio.eprintln("$path:${p_line(p)} expected $want near '${p.toks[p.at].text}'")
+            false
+        }
+    }
+}
+
+// Source and external symbol declarations must agree with the selected
+// package manifest. Do not silently omit another Blood source unit.
+priv fn p_package(mut p:PCursor,space:str,t:Tree) -> bool fails { PError } {
+    p_need(mut p,"Package")?
+    p_need(mut p,"{")?
+    let seen=0u32
+    let symbols=Vec.new<str>()
+    while !p_take(mut p,"}") {
+        let key=p_name(mut p)?
+        p_need(mut p,":")?
+        let bit=0u32
+        if key=="ffi" {
+            bit=16
+            p_need(mut p,"Ffi")?
+            p_need(mut p,"{")?
+            p_need(mut p,"symbols")?
+            p_need(mut p,":")?
+            p_need(mut p,"[")?
+            while !p_is(p,"]") {
+                let sym=p_string(mut p)?
+                if sym=="" || symbols.contains(sym) {return false}
+                symbols.push(move sym)
+                if !p_take(mut p,",") {break}
+            }
+            p_need(mut p,"]")?
+            p_need(mut p,"}")?
+        } else {
+            let value=p_string(mut p)?
+            if key=="toolchain" && value=="0.0.22" {bit=1}
+            if key=="name" && value==space {bit=2}
+            if key=="src" && value=="src" {bit=4}
+            if key=="entry" && value=="$space.main" {bit=8}
+        }
+        if bit==0 || seen&bit!=0 {return false}
+        seen=seen|bit
+    }
+    if seen!=31 || p.toks[p.at].kind!=0 {return false}
+    let count=0u64
+    for id in t.roots {
+        if t.nodes[id].pkg!=p.pkg || t.nodes[id].extra=="" {continue}
+        if !symbols.contains(t.nodes[id].extra) {return false}
+        count+=1
+    }
+    count==symbols.len()
+}
+
+priv fn p_manifest(root:str,pkg:str,space:str,t:Tree) -> bool needs {std.sys.Fs} {
+    let files=std.sys.Fs.list("$root/src") ?? {return false}
+    let count=0u64
+    for file in files {
+        if file.name.ends_with(".blood") {count+=1}
+    }
+    let units=if pkg=="io" || pkg=="panel" {2u64} else {1u64}
+    if count!=units {return false}
+    let text=std.sys.Fs.read_text("$root/package.blood") ?? {return false}
+    let p=PCursor {pkg:pkg.clone()}
+    if !p_lex(text,mut p) {return false}
+    p_package(mut p,space,t) ?? false
+}
+
+priv fn p_check_digits(digits:str,hex:bool,ty:str) -> bool {
+    let base=if hex {16u64} else {10u64}
+    let limit=if ty=="u8" {255u64} else if ty=="u16" {65535u64}
+              else if ty=="u32" {0xffffffffu64} else if ty=="i32" {0x7fffffffu64}
+              else {std.u64.MAX}
+    let value=0u64
+    for i in 0..digits.len() {
+        let ch=digits.byte(i)
+        let part=if ch>='a' {ch-'a'+10} else if ch>='A' {ch-'A'+10} else {ch-'0'}
+        let digit=part.to_u64()
+        if value>(limit-digit)/base {return false}
+        value=value*base+digit
+    }
+    true
+}
+
+priv fn p_types(t:Tree) -> bool needs {std.sys.Stdio} {
+    for n in t.nodes {
+        if n.ty=="" || n.ty=="bool" || n.ty.starts_with("[") || p_scalar(n.ty) {continue}
+        let found=for id in t.roots {
+            if t.nodes[id].kind=="struct" && t.nodes[id].pkg==n.pkg && t.nodes[id].text==n.ty {
+                break true
+            }
+        } else {false}
+        if !found {
+            std.sys.Stdio.eprintln("${n.pkg}:${n.line} unsupported type ${n.ty}")
+            return false
+        }
+    }
+    true
+}
+
+fn parse(source_root:str,loader:bool,mut tree:Tree) -> bool needs {std.sys.Fs,std.sys.Stdio} {
+    let t=Tree {}
+    t.nodes.push(Node {})
+    let dirs=["release","io","controls","roundtiles","panel","battery","font"]
+    let spaces=["bare","io","watch","watch","panel","battery","masks"]
+    let files=["main","io","step","main","hardware","battery","main"]
+    let packages=if loader {1u64} else {7u64}
+    for i in 0..packages {
+        let pkg=dirs[i]
+        let root=if pkg=="font" {"$source_root/standard"} else {"$source_root/firmware/$pkg"}
+        let space=spaces[i]
+        let path="$root/src/${files[i]}.blood"
+        if !p_file(path,pkg,space,mut t) {return false}
+        if pkg=="io" && !p_file("$root/src/delay.blood",pkg,space,mut t) {return false}
+        if pkg=="panel" && !p_file("$root/src/panel.blood",pkg,space,mut t) {return false}
+        if !p_manifest(root,pkg,space,t) {
+            std.sys.Stdio.eprintln("Unsupported or inconsistent watch package $root")
+            return false
+        }
+    }
+    if !p_types(t) {return false}
+    tree=move t
+    true
+}
+
+test "watch precedence and source lines" {
+    let source="namespace unit\nfn cmp(a:u32)->bool {\n    a+2*3>>1 & 7 == 0 || false\n}"
+    let p=PCursor {pkg:"unit"}
+    let t=Tree {}
+    t.nodes.push(Node {})
+    assert p_lex(source,mut p)
+    p_unit(mut p,mut t,"unit")?
+    let f=t.roots[0]
+    let block=t.nodes[f].a
+    let logical=t.nodes[block].kids[0]
+    assert t.nodes[logical].text=="||" && t.nodes[logical].line==3
+    let compare=t.nodes[logical].a
+    let mask=t.nodes[compare].a
+    let shift=t.nodes[mask].a
+    let plus=t.nodes[shift].a
+    let times=t.nodes[plus].b
+    assert t.nodes[compare].text=="==" && t.nodes[mask].text=="&"
+    assert t.nodes[shift].text==">>" && t.nodes[plus].text=="+"
+    assert t.nodes[times].text=="*"
+}
+
+test "watch extern and loop roots exclude host main" {
+    let code="namespace unit\npub extern service Reg { fn read(addr:u32) -> u32 = \"read32\" }\n@c_fn(\"go\",signal_safe:true) pub fn start(mut k:u32) needs { Reg } { loop { k=Reg.read(k) } }\npub fn main() { provide { Reg } { start(0) } }"
+    let p=PCursor {pkg:"unit"}
+    let t=Tree {}
+    t.nodes.push(Node {})
+    assert p_lex(code,mut p)
+    p_unit(mut p,mut t,"unit")?
+    assert t.roots.len()==2
+    let ext=t.roots[0]
+    let fnid=t.roots[1]
+    assert t.nodes[ext].text=="Reg.read" && t.nodes[ext].extra=="read32"
+    assert t.nodes[fnid].extra=="go"
+    assert t.nodes[t.nodes[fnid].kids[0]].b==1
+    let stmt=t.nodes[t.nodes[fnid].a].kids[0]
+    assert t.nodes[stmt].kind=="while" && t.nodes[t.nodes[stmt].a].text=="true"
+}
+
+test "watch rejects malformed and unsupported inputs" {
+    for src in ["namespace unit fn a() {1+}", "namespace unit fn main() {","namespace unit @other fn x() {}",
+                "namespace unit fn x() { let n = 5Y }","namespace unit fn x() { 18446744073709551616 }",
+                "namespace unit fn x() { 0xfffffu16 }", "namespace unit fn x() { 0x }",
+                "namespace unit fn x() {} fn x() {}", "namespace unit fn x() { let k = \"oops }",
+                "namespace unit pub extern service Bad { fn op() = 1 }"] {
+        let p=PCursor {pkg:"unit"}
+        let t=Tree {}
+        t.nodes.push(Node {})
+        let ok=if p_lex(src,mut p) {
+            try {p_unit(mut p,mut t,"unit")?;true} catch {PError {..}=>false}
+        } else {false}
+        assert !ok
+    }
+}

@@ -1,0 +1,212 @@
+namespace xt
+
+// Xtensa LX7, little endian. Append the low two bytes for an explicit
+// .n instruction and three bytes otherwise. Never emit the error sentinel.
+const ENCODE_ERROR:u32 = 0xffffffff
+
+fn xt_field(n:i64, bits:u32) -> u32 {
+    let size = 1i64 << bits.to_i64()
+    if n < -(size/2) || n >= size/2 { return ENCODE_ERROR }
+    if n < 0 { (n+size).to_u32() } else { n.to_u32() }
+}
+
+// The assembler-independent interface gives *byte* deltas from the first
+// byte of the instruction. CALL8 uses the next aligned instruction word,
+// L32R rounds the current address up, and ordinary branches use PC+4.
+fn xt_relative(kind:str, d:u32, x:u32, delta:i64, pc:u32) -> u32 {
+    let mod4 = (pc & 3).to_i64()
+    if kind=="call8" {
+        let displacement = delta+mod4-4
+        if d!=0 || x!=0 || displacement%4!=0 { return ENCODE_ERROR }
+        let field = xt_field(displacement/4,18)
+        if field==ENCODE_ERROR { return ENCODE_ERROR }
+        return 0x25 | (field<<6)
+    }
+    if kind=="l32r" {
+        let back = (4-mod4)%4-delta
+        if x!=0 || back<4 || back>262144 || back%4!=0 { return ENCODE_ERROR }
+        return 1 | (d<<4) | ((65536-back/4).to_u32()<<8)
+    }
+    if kind=="j" {
+        let field = xt_field(delta-4,18)
+        if d!=0 || x!=0 || field==ENCODE_ERROR { return ENCODE_ERROR }
+        return 6 | (field<<6)
+    }
+    let opcode = if kind=="beqz" { 0x16u32 } else if kind=="bnez" { 0x56 }
+        else if kind=="bltz" { 0x96 } else if kind=="bgez" { 0xd6 } else { 0 }
+    if opcode!=0 {
+        let field = xt_field(delta-4,12)
+        if x!=0 || field==ENCODE_ERROR { return ENCODE_ERROR }
+        return opcode | (d<<8) | (field<<12)
+    }
+    if kind=="beqz.n" || kind=="bnez.n" {
+        if x!=0 || delta<4 || delta>67 {return ENCODE_ERROR}
+        let f=(delta-4).to_u32()
+        return (if kind=="beqz.n" {0x8cu32} else {0xccu32}) | (d<<8) | ((f&15)<<12) | (f&48)
+    }
+    let immediate=if kind=="beqi" {0x26u32} else if kind=="bnei" {0x66}
+        else if kind=="bltui" {0xb6} else if kind=="bgeui" {0xf6}
+        else if kind=="bbci" {0x6007 | ((x&15)<<4) | ((x&16)<<8)}
+        else if kind=="bbsi" {0xe007 | ((x&15)<<4) | ((x&16)<<8)}
+        else if kind=="bany" {0x8007 | (x<<4)} else if kind=="bnone" {7 | (x<<4)} else {0}
+    if immediate!=0 {
+        let f=xt_field(delta-4,8)
+        if f==ENCODE_ERROR {return ENCODE_ERROR}
+        let v=if (immediate&15)==6 {x<<12} else {0u32}
+        return immediate | (d<<8) | v | (f<<16)
+    }
+    let cond = if kind=="beq" { 1u32 } else if kind=="bne" { 9 }
+        else if kind=="bltu" { 3 } else if kind=="bgeu" { 11 }
+        else if kind=="blt" { 2 } else if kind=="bge" { 10 } else { 0 }
+    let field = xt_field(delta-4,8)
+    if cond==0 || field==ENCODE_ERROR { return ENCODE_ERROR }
+    7 | (x<<4) | (d<<8) | (cond<<12) | (field<<16)
+}
+
+fn xt_extract(d:u32, x:u32, start:u32, width:u32) -> u32 {
+    if start>31 || width==0 || width>16 || start+width>32 { return ENCODE_ERROR }
+    0x040000 | (d<<12) | (x<<4) | ((width-1)<<20) |
+        ((start & 15)<<8) | ((start & 16)<<12)
+}
+
+fn xt_memory(kind:str, d:u32, x:u32, bytes:i32) -> u32 {
+    if bytes<0 { return ENCODE_ERROR }
+    let offset = bytes.to_u32()
+    let regs = (d<<4) | (x<<8)
+    if kind=="l32i.n" || kind=="s32i.n" {
+        if offset>60 || offset%4!=0 { return ENCODE_ERROR }
+        let code = if kind=="l32i.n" { 8u32 } else { 9 }
+        return code | regs | ((offset/4)<<12)
+    }
+    let size = if kind=="l32i" || kind=="s32i" { 2u32 }
+        else if kind=="l16ui" || kind=="s16i" { 1 }
+        else if kind=="l8ui" || kind=="s8i" { 0 } else { return ENCODE_ERROR }
+    let scale = 1u32 << size
+    if offset%scale!=0 || offset/scale>255 { return ENCODE_ERROR }
+    let store = if kind.starts_with("s") { 0x4000u32 } else { 0 }
+    2 | store | regs | (size<<12) | ((offset/scale)<<16)
+}
+
+// Registers follow instruction order, including data then base for stores.
+// Unused fields are zero. EXTUI takes start in y and width in imm. ENTRY
+// takes its stack register in d and the frame size in bytes in imm.
+pub fn encode(kind:str, d:u32, x:u32, y:u32, imm:i32, pc:u32) -> u32 {
+    if d>15 || x>31 || (x>15 && kind!="bbci" && kind!="bbsi") || (kind!="extui" && y>15) { return ENCODE_ERROR }
+    let n = imm.to_i64()
+    if kind=="extui" {
+        if n<1 || n>16 { return ENCODE_ERROR }
+        return xt_extract(d,x,y,n.to_u32())
+    }
+    if imm==0 {
+        let op = if kind=="add" { 0x800000u32 } else if kind=="sub" { 0xc00000 }
+            else if kind=="addx2" { 0x900000 } else if kind=="addx4" { 0xa00000 }
+            else if kind=="addx8" { 0xb00000 }
+            else if kind=="and" { 0x100000 } else if kind=="or" { 0x200000 }
+            else if kind=="xor" { 0x300000 } else if kind=="mull" { 0x820000 }
+            else if kind=="minu" { 0x630000 } else if kind=="maxu" { 0x730000 }
+            else if kind=="quou" { 0xc20000 } else if kind=="remu" { 0xe20000 }
+            else if kind=="moveqz" { 0x830000 } else if kind=="movnez" { 0x930000 }
+            else if kind=="add.n" { 10 } else { 0 }
+        if op!=0 { return op | (d<<12) | (x<<8) | (y<<4) }
+        if y==0 {
+            if kind=="mov.n" { return 13 | (d<<4) | (x<<8) }
+            if kind=="sll" { return 0xa10000 | (d<<12) | (x<<8) }
+            if kind=="srl" { return 0x910000 | (d<<12) | (x<<4) }
+            if x==0 {
+                if kind=="ssl" { return 0x401000 | (d<<8) }
+                if kind=="ssr" { return 0x400000 | (d<<8) }
+                if d==0 {
+                    if kind=="retw.n" { return 0xf01d }
+                    if kind=="memw" { return 0x0020c0 }
+                    if kind=="dsync" { return 0x002030 }
+                    if kind=="isync" { return 0x002000 }
+                    if kind=="ill" { return 0 }
+                }
+            }
+        }
+    }
+    if y!=0 { return ENCODE_ERROR }
+    if kind=="entry" {
+        if x!=0 || n<0 || n>32760 || n%8!=0 { return ENCODE_ERROR }
+        return 0x36 | (d<<8) | ((n/8).to_u32()<<12)
+    }
+    if kind=="movi" {
+        let field = xt_field(n,12)
+        if x!=0 || field==ENCODE_ERROR { return ENCODE_ERROR }
+        return 0xa002 | (d<<4) | (field & 0xf00) | ((field & 255)<<16)
+    }
+    if kind=="movi.n" {
+        if x!=0 || n < -32 || n>95 { return ENCODE_ERROR }
+        let bits = ((n+128)%128).to_u32()
+        return 12 | (d<<8) | ((bits & 15)<<12) | (bits & 0x70)
+    }
+    if kind=="addi" {
+        let field = xt_field(n,8)
+        if field==ENCODE_ERROR { return ENCODE_ERROR }
+        return 0xc002 | (d<<4) | (x<<8) | (field<<16)
+    }
+    if kind=="addi.n" {
+        if n < -1 || n==0 || n>15 { return ENCODE_ERROR }
+        let field = if n == -1 { 0u32 } else { n.to_u32() }
+        return 11 | (d<<12) | (x<<8) | (field<<4)
+    }
+    if kind=="slli" {
+        if n<1 || n>32 { return ENCODE_ERROR }
+        let bits = (32-n).to_u32()
+        return 0x010000 | (d<<12) | (x<<8) | ((bits & 15)<<4) | ((bits & 16)<<16)
+    }
+    if kind=="srli" {
+        if n<0 || n>31 { return ENCODE_ERROR }
+        if n>15 { return xt_extract(d,x,n.to_u32(),(32-n).to_u32()) }
+        return 0x410000 | (d<<12) | (n.to_u32()<<8) | (x<<4)
+    }
+    if kind=="j" || kind=="call8" || kind=="l32r" || kind.starts_with("b") {
+        return xt_relative(kind,d,x,n,pc)
+    }
+    xt_memory(kind,d,x,imm)
+}
+
+test "Xtensa integer and density formats" {
+    assert encode("entry",1,0,0,64,0)==0x008136
+    assert encode("retw.n",0,0,0,0,0)==0xf01d
+    assert encode("movnez",2,3,4,0,0)==0x932340
+    assert encode("moveqz",2,3,4,0,0)==0x832340
+    assert encode("movi",2,0,0,-1234,0)==0x2eab22
+    assert encode("movi.n",2,0,0,-32,0)==0x026c
+    assert encode("movi.n",2,0,0,95,0)==0xf25c
+    assert encode("addi.n",2,3,0,-1,0)==0x230b
+    assert encode("s32i.n",2,3,0,12,0)==0x3329
+    assert encode("l16ui",2,3,0,12,0)==0x061322
+    assert encode("srli",2,3,0,31,0)==0x052f30
+    assert encode("srli",2,3,0,16,0)==encode("extui",2,3,16,16,0)
+}
+
+test "Xtensa relative operands use byte deltas and instruction-specific PC rounding" {
+    assert encode("call8",0,0,0,-18,0x40380012)==0xfffee5
+    assert encode("call8",0,0,0,-27,0x4038001b)==0xfffe65
+    assert encode("l32r",2,0,0,-33,0x40380021)==0xfff721
+    assert encode("l32r",2,0,0,-36,0x40380024)==0xfff721
+    assert encode("j",0,0,0,-11,11)==0xfffc46
+    assert encode("beq",2,3,0,-124,256)==0x801237
+    assert encode("bltu",2,3,0,131,256)==0x7f3237
+    assert encode("beqz",2,0,0,-2044,4096)==0x800216
+    assert encode("bgez",2,0,0,2051,4096)==0x7ff2d6
+}
+
+test "Xtensa errors stay distinct from the valid all-zero trap" {
+    assert encode("ill",0,0,0,0,0)==0
+    assert encode("bad",0,0,0,0,0)==ENCODE_ERROR
+    assert encode("or",16,0,0,0,0)==ENCODE_ERROR
+    assert encode("addi.n",2,3,0,0,0)==ENCODE_ERROR
+    assert encode("movi.n",2,0,0,96,0)==ENCODE_ERROR
+    assert encode("movi",2,0,0,-2049,0)==ENCODE_ERROR
+    assert encode("s16i",2,3,0,7,0)==ENCODE_ERROR
+    assert encode("l32i.n",2,3,0,64,0)==ENCODE_ERROR
+    assert encode("extui",2,3,31,2,0)==ENCODE_ERROR
+    assert encode("srli",2,3,0,32,0)==ENCODE_ERROR
+    assert encode("call8",0,0,0,6,0)==ENCODE_ERROR
+    assert encode("l32r",2,0,0,0,0)==ENCODE_ERROR
+    assert encode("bge",2,3,0,132,0)==ENCODE_ERROR
+    assert encode("bltz",2,0,0,-2045,0)==ENCODE_ERROR
+    assert encode("j",0,0,0,131076,0)==ENCODE_ERROR
+}

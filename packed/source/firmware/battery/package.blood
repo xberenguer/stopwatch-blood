@@ -1,0 +1,7 @@
+Package {
+    name: "battery"
+    toolchain: "0.0.22"
+    entry: "battery.main"
+    src: "src"
+    ffi: Ffi { symbols: ["read32","write32","prepare_pin","delay_us","battery_init","battery_only","battery_percent"] }
+}

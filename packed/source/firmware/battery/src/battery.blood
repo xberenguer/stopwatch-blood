@@ -1,0 +1,144 @@
+namespace battery
+
+pub extern service Bus {
+    fn read32(address:u32) -> u32 = "read32"
+    fn write32(address:u32, value:u32) = "write32"
+    fn pin(pin:u32, mode:u32, mux:u32) = "prepare_pin"
+    fn delay_us(us:u32) = "delay_us"
+}
+
+priv const SDA:u32 = 0x8000 // GPIO15
+priv const SCL:u32 = 0x4000 // GPIO14
+priv const LOW:u32 = 0x60004024     // GPIO_ENABLE_W1TS
+priv const RELEASE:u32 = 0x60004028 // GPIO_ENABLE_W1TC
+priv const INPUT:u32 = 0x6000403c
+priv const PMIC:u32 = 0x34
+
+// The data latch always stays low. Enable the open-drain driver for a zero,
+// disable it for a one. Sample the pin to observe ACK and clock stretching.
+@inline
+fn wait_half() needs { Bus } { Bus.delay_us(5) }
+
+@inline(never)
+fn raise_clock() -> bool needs { Bus } {
+    Bus.write32(RELEASE,SCL)
+    let attempts = 250u32
+    while attempts != 0 {
+        attempts -= 1
+        if Bus.read32(INPUT) & SCL != 0 { return true }
+        Bus.delay_us(1)
+    }
+    false
+}
+
+// For 0 or 1, return the sampled bit or -1 on timeout. A 2 requests
+// START, releasing SDA first and pulling it low only if the bus is idle.
+@inline(never)
+fn bit(high:i32) -> i32 needs { Bus } {
+    Bus.write32(if high != 0 { RELEASE } else { LOW }, SDA)
+    wait_half()
+    if !raise_clock() { return -1 }
+    wait_half()
+    let sampled = ((Bus.read32(INPUT) >> 15) & 1).to_i32()
+    if high == 2 {
+        if sampled == 0 { return -1 }
+        Bus.write32(LOW,SDA)
+        wait_half()
+    }
+    Bus.write32(LOW,SCL)
+    sampled
+}
+
+@inline(never)
+fn send(byte:u32) -> bool needs { Bus } {
+    let remaining = byte
+    for i in 0..8u32 {
+        let sent = ((remaining >> 7) & 1).to_i32()
+        remaining = remaining << 1
+        // A timeout (-1) cannot match either transmitted bit.
+        if bit(sent) != sent { return false }
+    }
+    bit(1) == 0
+}
+
+@inline(never)
+fn transaction(address:u32, reg:u32, data:i32) -> i32 needs { Bus } {
+    if bit(2) != 1 {
+        Bus.write32(RELEASE,SCL | SDA)
+        return -1
+    }
+    let result = -1i32
+    if send(address*2) && send(reg) {
+        if data >= 0 {
+            if send(data.to_u32()) { result = 0 }
+        } else if bit(2) == 1 && send(address*2+1) {
+            result = 0
+            for i in 0..8u32 {
+                let next = bit(1)
+                if next < 0 { result = -1; break }
+                result = result*2 + next
+            }
+            if result >= 0 && bit(1) != 1 { result = -1 }
+        }
+    }
+    Bus.write32(LOW,SCL)
+    Bus.write32(LOW,SDA)
+    wait_half()
+    let high = raise_clock()
+    wait_half()
+    Bus.write32(RELEASE,SDA)
+    wait_half()
+    if !high || (Bus.read32(INPUT) & (SDA | SCL)) != (SDA | SCL) { return -1 }
+    result
+}
+
+fn read(address:u32, reg:u32) -> i32 needs { Bus } {
+    transaction(address,reg,-1)
+}
+
+// Preserve the two optional, non-PMIC power-saving setup sequences in the
+// original firmware. An absent sensor responds with NACK. No rails are changed.
+@c_fn("battery_init", signal_safe: true)
+pub fn battery_init() needs { Bus } {
+    Bus.write32(RELEASE,SCL | SDA)
+    Bus.write32(0x6000400c,SCL | SDA)
+    Bus.pin(15,4,0x1b00)
+    Bus.pin(14,4,0x1b00)
+    if read(0x6b,0) == 5 {
+        let r8 = read(0x6b,8)
+        if r8 >= 0 { let _ = transaction(0x6b,8,r8 & 252) }
+        let r2 = read(0x6b,2)
+        if r2 >= 0 { let _ = transaction(0x6b,2,r2 | 2) }
+    }
+    if read(0x40,1) >= 0 {
+        for r in 0x47u32..0x4du32 { let _ = transaction(0x40,r,255) }
+        let _ = transaction(0x40,1,127)
+        let _ = transaction(0x40,6,7)
+    }
+}
+
+@c_fn("battery_only", signal_safe: true)
+pub fn battery_only() -> i32 needs { Bus } {
+    let value = read(PMIC,0)
+    if value >= 0 && (value & 40) == 8 { 1 } else { 0 }
+}
+
+@c_fn("battery_percent", signal_safe: true)
+pub fn battery_percent() -> i32 needs { Bus } {
+    // Both independent checks must pass before accessing the gauge.
+    for i in 0..2u32 {
+        let status = read(PMIC,24*i)
+        if status < 0 || (status & 8) == 0 { return -1 }
+    }
+    let percent = read(PMIC,0xa4)
+    if percent > 100 { -1 } else { percent }
+}
+
+// Compiler reachability root only. Hardware access is never run during the build.
+pub fn main() {
+    provide { Bus } {
+        battery_init()
+        let _ = battery_only()
+        let _ = battery_percent()
+    }
+}

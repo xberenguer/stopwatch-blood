@@ -1,0 +1,80 @@
+namespace xt
+
+// A branch over one unconditional jump can directly use that jump's
+// destination with the inverse condition. Require symbolic labels only.
+// No other instruction can enter the middle of this adjacent pair.
+// Leave fixed-offset comparison templates in their original positions.
+fn direct_branches(mut b:Body) {
+    for i in b.ins {
+        if i.kind.starts_with("b") && i.label==0 {return}
+    }
+    let used=zeros(b.labels.len())
+    for op in b.ins {if op.kind!="label" {used[op.label.to_u64()]=1}}
+    let out:Vec<Ins>=Vec.new()
+    let j=0u64
+    while j<b.ins.len() {
+        let i=b.ins[j]
+        j+=1
+        if i.kind=="label" && used[i.label.to_u64()]==0 {continue}
+        if i.label!=0 && i.kind.starts_with("b") && j+1<b.ins.len() &&
+           b.ins[j].kind=="j" && b.ins[j].label!=0 {
+            let k=j+1
+            while k<b.ins.len() && b.ins[k].kind=="label" && b.ins[k].label!=i.label {k+=1}
+            if k<b.ins.len() && b.ins[k].kind=="label" && b.ins[k].label==i.label {
+                let alt=if i.kind=="beqz.n" {"bnez"} else if i.kind=="bnez.n" {"beqz"} else {inverse(i.kind)}
+                if alt!="" {
+                    out.push(Ins {kind:alt.clone(),d:i.d,x:i.x,y:i.y,label:b.ins[j].label})
+                    j+=1
+                    continue
+                }
+            }
+        }
+        out.push(Ins {kind:i.kind.clone(),d:i.d,x:i.x,y:i.y,imm:i.imm,label:i.label,target:i.target.clone()})
+    }
+    b.ins=move out
+}
+
+// Reuse the most recent identical failure exit.
+// Apply only when control can enter that exit from a single guard.
+fn shared_failure(mut b:Body) {
+    if b.name!="release__unpack" {return}
+    let id=1u32
+    for i in b.ins {
+        if i.kind.starts_with("b") && i.label==0 {return}
+        if i.label>=id {id=i.label+1}
+    }
+    if id.to_u64()+b.ins.len()>=b.labels.len() {return}
+    let out:Vec<Ins>=Vec.new()
+    let j=0u64
+    let head=0u32
+    while j<b.ins.len() {
+        let i=b.ins[j]
+        j+=1
+        if i.kind=="movi.n" && i.d==2 && i.imm==0 && j<b.ins.len() && b.ins[j].kind=="retw.n" {
+            head=id
+            id+=1
+            out.push(Ins {kind:"label",label:head})
+        }
+        if head!=0 && i.kind.starts_with("b") && i.label!=0 && j+2<b.ins.len() &&
+           b.ins[j].kind=="movi.n" && b.ins[j].d==2 && b.ins[j].imm==0 &&
+           b.ins[j+1].kind=="retw.n" && b.ins[j+2].kind=="label" && b.ins[j+2].label==i.label {
+            let alt=if i.kind=="beqz.n" {"bnez"} else if i.kind=="bnez.n" {"beqz"} else {inverse(i.kind)}
+            if alt!="" {
+                out.push(Ins {kind:alt.clone(),d:i.d,x:i.x,y:i.y,label:head})
+                j+=2
+                continue
+            }
+        }
+        // A right shift followed by a low mask updating the same register
+        // has no intervening label or other user of the temporary result.
+        if i.kind=="srli" && j<b.ins.len() && b.ins[j].kind=="extui" &&
+           b.ins[j].x==i.d && b.ins[j].d==i.d && b.ins[j].y==0 &&
+           i.imm>=0 && i.imm+b.ins[j].imm<=32 {
+            out.push(Ins {kind:"extui",d:i.d,x:i.x,y:i.imm.to_u32(),imm:b.ins[j].imm})
+            j+=1
+            continue
+        }
+        out.push(Ins {kind:i.kind.clone(),d:i.d,x:i.x,y:i.y,imm:i.imm,label:i.label,target:i.target.clone()})
+    }
+    b.ins=move out
+}

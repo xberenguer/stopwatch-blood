@@ -1,0 +1,7 @@
+Package {
+    name: "bare"
+    entry: "bare.main"
+    toolchain: "0.0.22"
+    src: "src"
+    ffi: Ffi { symbols: ["read32","write32","read8","write8","enter_watch","blood_entry"] }
+}

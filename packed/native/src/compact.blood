@@ -1,0 +1,87 @@
+namespace xt
+
+// Eliminate rematerializations after allocation. Only literal loads and
+// immediate values are cached. A label invalidates every fact. CALL8
+// preserves registers a2..a7. Never remove barriers or MMIO reads.
+fn compact(mut b:Body) {
+    let out:Vec<Ins>=Vec.new()
+    let known=[false;16]
+    let values=[0i32;16]
+    let pool=[false;16]
+    let freeze=0u32
+    for j in 0..b.ins.len() {
+        let op=b.ins[j]
+        let d=op.d.to_u64()
+        let k=op.kind
+        if freeze!=0 {
+            freeze-=1
+        } else if k=="label" || k=="entry" || k=="retw.n" || k=="ill" ||
+                  k=="j" || k.starts_with("b") {
+            // Some comparison macros contain fixed PC-relative skips.
+            // Keep all skipped instructions byte for byte.
+            if op.label==0 && k.starts_with("b") {freeze=if op.imm==8 {3} else {1}}
+            for r in 0..16u64 {known[r]=false}
+        } else if k=="call8" {
+            for r in 8..16u64 {known[r]=false}
+        } else if k=="mov.n" {
+            let x=op.x.to_u64()
+            if known[d] && known[x] && values[d]==values[x] && pool[d]==pool[x] {continue}
+            known[d]=known[x]
+            values[d]=values[x]
+            pool[d]=pool[x]
+        } else if k=="movi.n" || k=="movi" || k=="l32r" {
+            let lit=k=="l32r"
+            if known[d] && pool[d]==lit && values[d]==op.imm {continue}
+            let copy=0u32
+            if k!="movi.n" {
+                for r in 2..16u64 {
+                    if known[r] && pool[r]==lit && values[r]==op.imm {copy=r.to_u32();break}
+                }
+            }
+            known[d]=true
+            values[d]=op.imm
+            pool[d]=lit
+            if copy!=0 {
+                out.push(Ins {kind:"mov.n",d:op.d,x:copy})
+                continue
+            }
+        } else if k!="memw" && k!="s32i" && k!="s32i.n" && k!="s8i" && k!="s16i" {
+            known[d]=false
+        }
+        out.push(Ins {kind:k.clone(),d:op.d,x:op.x,y:op.y,imm:op.imm,label:op.label,target:op.target.clone()})
+    }
+    b.ins=move out
+}
+
+test "Literal reuse follows call8, labels and memory ordering" {
+    let b=Body {name:"test",ins:Vec.new(),labels:Vec.new()}
+    emit(mut b,"l32r",2,0,0,0)
+    emit(mut b,"l32r",2,0,0,0)
+    emit(mut b,"l32r",10,0,0,0)
+    emit(mut b,"call8",0,0,0,0)
+    emit(mut b,"l32r",2,0,0,0)
+    emit(mut b,"l32r",10,0,0,0)
+    emit(mut b,"memw",0,0,0,0)
+    emit(mut b,"l32i.n",2,2,0,4)
+    emit(mut b,"label",0,0,0,0)
+    emit(mut b,"l32r",2,0,0,0)
+    compact(mut b)
+    assert b.ins.len()==8
+    assert b.ins[1].kind=="mov.n" && b.ins[1].d==10 && b.ins[1].x==2
+    assert b.ins[2].kind=="call8" && b.ins[3].d==10
+    assert b.ins[4].kind=="memw" && b.ins[5].kind=="l32i.n"
+    assert b.ins[7].kind=="l32r"
+}
+
+test "Fixed local branches retain their skipped instructions" {
+    let b=Body {name:"cmp",ins:Vec.new(),labels:Vec.new()}
+    emit(mut b,"beq",2,3,0,8)
+    emit(mut b,"movi.n",2,0,0,0)
+    emit(mut b,"j",0,0,0,5)
+    emit(mut b,"movi.n",2,0,0,1)
+    emit(mut b,"movi.n",2,0,0,1)
+    compact(mut b)
+    assert b.ins.len()==5
+    assert encode("minu",2,3,4,0,0)==0x632340
+    assert encode("maxu",2,3,4,0,0)==0x732340
+}

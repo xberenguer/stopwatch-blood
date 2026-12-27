@@ -1,0 +1,269 @@
+namespace xt
+
+fn r_pure(k:str)->bool {
+    k=="const" || k=="addr" || k=="data" || k=="inc" || k=="dec" ||
+    k=="slli" || k=="srli" || k=="mask" || k=="add" || k=="sub" ||
+    k=="mul" || k=="and" || k=="or" || k=="xor"
+}
+
+fn r_scale(k:str)->u32 {
+    if k=="load8" || k=="store8" {1}
+    else if k=="load16" || k=="store16" {2}
+    else if k=="load32" || k=="store32" || k=="read32" || k=="write32" {4}
+    else {0}
+}
+
+// Only substitute single-definition operands. A forward join can keep
+// facts established before its branch. Forget everything at loop headers
+// or joins with multiple incoming jumps. Calls end expression searches
+// to limit register pressure. Never treat a memory load as a pure value.
+fn reuse(mut f:Func) {
+    let n=f.regs.to_u64()+1
+    let count=defs(f)
+    let alias=zeros(n)
+    let placed=zeros(n)
+    for r in 1..n {alias[r]=r.to_u32()}
+    let start=0u64
+    // A nonzero position is one-based. The sentinel forces a full reset.
+    let incoming=zeros(8193)
+    let available=zeros(n)
+    for i in 0..f.code.len() {
+        let o=f.code[i]
+        if o.kind=="jmp" || o.kind=="jz" || o.kind=="jnz" {
+            if o.imm>8192 {return}
+            let target=o.imm.to_u64()
+            if incoming[target]==0 {incoming[target]=i.to_u32()+1}
+            else {incoming[target]=0xffffffff}
+        }
+    }
+    for i in 0..f.code.len() {
+        let k=f.code[i].kind.clone()
+        if k=="nop" {continue}
+        if k=="label" {
+            if f.code[i].imm>8192 {return}
+            let from=incoming[f.code[i].imm.to_u64()]
+            if from!=0 {
+                for r in 1..n {
+                    if from>i.to_u32() || placed[r]>=from {
+                        available[r]=0
+                        alias[r]=r.to_u32()
+                    }
+                }
+            }
+            continue
+        }
+        let d=f.code[i].d.to_u64()
+        let x=alias[f.code[i].x.to_u64()]
+        let y=alias[f.code[i].y.to_u64()]
+        f.code[i].x=x
+        f.code[i].y=y
+        for j in 0..f.code[i].args.len() {
+            let v=f.code[i].args[j]
+            f.code[i].args[j]=alias[v.to_u64()]
+        }
+        // Transfer an aligned increment to the memory instruction itself.
+        // Its original position and the accessed byte address stay fixed.
+        let scale=r_scale(k)
+        if scale!=0 && count[x.to_u64()]==1 && available[x.to_u64()]!=0 {
+            let p=placed[x.to_u64()]-1
+            let b=f.code[p.to_u64()].x
+            if f.code[p.to_u64()].kind=="inc" && count[b.to_u64()]==1 {
+                let off=f.code[p.to_u64()].imm+f.code[i].imm
+                if off%scale==0 && off/scale<256 {
+                    f.code[i].x=b
+                    f.code[i].imm=off
+                }
+            }
+        }
+        if k=="call" {start=i+1}
+        if d==0 || count[d]!=1 {continue}
+        placed[d]=i.to_u32()+1
+        available[d]=1
+        if (x!=0 && count[x.to_u64()]!=1) || (y!=0 && count[y.to_u64()]!=1) {continue}
+        if k=="mov" {
+            alias[d]=x
+            continue
+        }
+        if !r_pure(k) {continue}
+        for j in start..i {
+            let p=f.code[j]
+            if p.kind!=k || p.imm!=f.code[i].imm || p.x!=x || p.y!=y {continue}
+            if available[p.d.to_u64()]==0 {continue}
+            alias[d]=p.d
+            break
+        }
+    }
+    // Delete only pure definitions with no remaining users anywhere.
+    let used=zeros(n)
+    for o in f.code {
+        used[o.x.to_u64()]+=1
+        used[o.y.to_u64()]+=1
+        for r in o.args {used[r.to_u64()]+=1}
+    }
+    for j in 0..f.code.len() {
+        let i=f.code.len()-1-j
+        let o=f.code[i]
+        let d=o.d.to_u64()
+        if d!=0 && count[d]==1 && used[d]==0 && (o.kind=="mov" || r_pure(o.kind)) {
+            used[o.x.to_u64()]-=1
+            used[o.y.to_u64()]-=1
+            f.code[i]=Op {kind:"nop",args:Vec.new()}
+        }
+    }
+    r_jumps(mut f)
+}
+
+// A conditional over an unconditional jump can branch directly to its
+// destination with the inverse condition. Keep all labels and effects.
+fn r_jumps(mut f:Func) {
+    let next=zeros(f.code.len()+1)
+    let count=f.code.len()
+    next[count]=count.to_u32()
+    for j in 0..count {
+        let i=count-1-j
+        next[i]=if f.code[i].kind=="nop" {next[i+1]} else {i.to_u32()}
+    }
+    for i in 0..count {
+        let k=f.code[i].kind.clone()
+        if k!="jz" && k!="jnz" {continue}
+        let j=next[i+1].to_u64()
+        if j==count || f.code[j].kind!="jmp" {continue}
+        let p=next[j+1].to_u64()
+        while p<count && f.code[p].kind=="label" {
+            if f.code[p].imm==f.code[i].imm {
+                let target=f.code[j].imm
+                f.code[i].kind=if k=="jz" {"jnz"} else {"jz"}
+                f.code[i].imm=target
+                f.code[j]=Op {kind:"nop",args:Vec.new()}
+                break
+            }
+            p=next[p+1].to_u64()
+        }
+    }
+}
+
+test "Shared register pages preserve every volatile access and its order" {
+    let f=Func {name:"io",regs:4,code:Vec.new()}
+    f.code.push(Op {kind:"const",d:1,imm:0x60001000,args:Vec.new()})
+    f.code.push(Op {kind:"read32",x:1,d:2,imm:4,args:Vec.new()})
+    f.code.push(Op {kind:"const",d:3,imm:0x60001000,args:Vec.new()})
+    f.code.push(Op {kind:"write32",x:3,y:2,imm:8,args:Vec.new()})
+    f.code.push(Op {kind:"read32",x:3,d:4,imm:4,args:Vec.new()})
+    reuse(mut f)
+    assert f.code[1].kind=="read32" && f.code[1].x==1 && f.code[1].imm==4
+    assert f.code[2].kind=="nop"
+    assert f.code[3].kind=="write32" && f.code[3].x==1 && f.code[3].imm==8
+    assert f.code[4].kind=="read32" && f.code[4].x==1 && f.code[4].imm==4
+}
+
+test "A skipped materialization cannot supply a value at the join" {
+    let f=Func {name:"jump",regs:3,code:Vec.new()}
+    f.code.push(Op {kind:"arg",d:1,args:Vec.new()})
+    f.code.push(Op {kind:"jz",x:1,imm:1,args:Vec.new()})
+    f.code.push(Op {kind:"const",d:2,imm:16,args:Vec.new()})
+    f.code.push(Op {kind:"label",imm:1,args:Vec.new()})
+    f.code.push(Op {kind:"const",d:3,imm:16,args:Vec.new()})
+    f.code.push(Op {kind:"ret",x:3,args:Vec.new()})
+    reuse(mut f)
+    assert f.code[4].kind=="const" && f.code[5].x==3
+}
+
+test "Fold encodable offsets while keeping a byte-displaced word base" {
+    let f=Func {name:"offset",regs:5,code:Vec.new()}
+    f.code.push(Op {kind:"arg",d:1,args:Vec.new()})
+    f.code.push(Op {kind:"inc",d:2,x:1,imm:4,args:Vec.new()})
+    f.code.push(Op {kind:"read32",d:3,x:2,imm:1016,args:Vec.new()})
+    f.code.push(Op {kind:"inc",d:4,x:1,imm:1,args:Vec.new()})
+    f.code.push(Op {kind:"load32",d:5,x:4,imm:8,args:Vec.new()})
+    reuse(mut f)
+    assert f.code[1].kind=="nop" && f.code[2].x==1 && f.code[2].imm==1020
+    assert f.code[3].kind=="inc" && f.code[4].x==4 && f.code[4].imm==8
+}
+
+test "Invert a conditional over a jump and preserve both outcomes" {
+    let f=Func {name:"invert",regs:1,code:Vec.new()}
+    f.code.push(Op {kind:"arg",d:1,args:Vec.new()})
+    f.code.push(Op {kind:"jz",x:1,imm:1,args:Vec.new()})
+    f.code.push(Op {kind:"jmp",imm:2,args:Vec.new()})
+    f.code.push(Op {kind:"label",imm:1,args:Vec.new()})
+    f.code.push(Op {kind:"ret",x:1,args:Vec.new()})
+    f.code.push(Op {kind:"label",imm:2,args:Vec.new()})
+    f.code.push(Op {kind:"trap",args:Vec.new()})
+    reuse(mut f)
+    assert f.code[1].kind=="jnz" && f.code[1].x==1 && f.code[1].imm==2
+    assert f.code[2].kind=="nop" && f.code[3].kind=="label" && f.code[5].kind=="label"
+}
+
+// Match only the fixed read-only six-byte glyph header. All six byte
+// loads use a single checked base. Reject non-consecutive offsets,
+// escapes, other side effects, intervening joins or different faults.
+// For any 32-bit m the original six checks pass iff m < 47259 - 5.
+// A failing span reaches the same trap before any write.
+fn glyph_span(mut f:Func)->bool {
+    let def=defs(f)
+    let uses=zeros(f.regs.to_u64()+1)
+    let seq=Vec.new<u64>()
+    for i in 0..f.code.len() {
+        let o=f.code[i]
+        if o.kind=="nop" {continue}
+        uses[o.x.to_u64()]+=1
+        uses[o.y.to_u64()]+=1
+        for v in o.args {uses[v.to_u64()]+=1}
+        if o.kind!="mov" {seq.push(i)}
+    }
+    let ok=false
+    for i in 0..seq.len() {
+        let op=f.code[seq[i]]
+        if op.kind!="const" || op.imm!=47259 || uses[op.d.to_u64()]!=6 {continue}
+        if ok || def[op.d.to_u64()]!=1 || i+30>seq.len() {return false}
+        let bound=op.d
+        let index=f.code[seq[i+1]].x
+        let fault_target=f.code[seq[i+2]].imm
+        let base=f.code[seq[i+3]].x
+        let pointer=f.code[seq[i+3]].d
+        if def[index.to_u64()]!=1 || def[base.to_u64()]!=1 || fault_target==0 {return false}
+        let end=seq[i+29]
+        for j in seq[i]..end {
+            let v=f.code[j]
+            if v.kind=="mov" && def[v.d.to_u64()]!=1 {return false}
+        }
+        for j in 0..6u64 {
+            let n=i+1+5*j
+            let offset=index
+            if j!=0 {
+                let step=f.code[seq[n-1]]
+                if step.kind!="inc" || step.x!=index || step.imm!=j.to_u32() ||
+                   def[step.d.to_u64()]!=1 || uses[step.d.to_u64()]!=2 {return false}
+                offset=step.d
+            }
+            let cmpop=f.code[seq[n]]
+            let guard=f.code[seq[n+1]]
+            let addr=f.code[seq[n+2]]
+            let read=f.code[seq[n+3]]
+            if cmpop.kind!="ltu" || cmpop.x!=offset || cmpop.y!=bound ||
+               def[cmpop.d.to_u64()]!=1 || uses[cmpop.d.to_u64()]!=1 ||
+               guard.kind!="jz" || guard.x!=cmpop.d || guard.imm!=fault_target ||
+               addr.kind!="add" || addr.x!=base || addr.y!=offset ||
+               def[addr.d.to_u64()]!=1 || uses[addr.d.to_u64()]!=1 ||
+               read.kind!="load8" || read.x!=addr.d || read.imm!=0 {return false}
+        }
+        let trapped=false
+        for j in 0..seq.len() {
+            let v=f.code[seq[j]]
+            if v.kind=="label" && v.imm==fault_target {
+                if j+1>=seq.len() || f.code[seq[j+1]].kind!="trap" || seq[j+1]!=seq[j]+1 {return false}
+                trapped=true
+            }
+        }
+        if !trapped {return false}
+        f.code[seq[i]].imm=47254
+        for j in 1..6u64 {
+            let n=i+1+5*j
+            for k in (n-1)..(n+3) {f.code[seq[k]]=Op {kind:"nop",args:Vec.new()}}
+            f.code[seq[n+3]].x=pointer
+            f.code[seq[n+3]].imm=j.to_u32()
+        }
+        ok=true
+    }
+    ok
+}

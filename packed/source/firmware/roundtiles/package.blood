@@ -1,0 +1,7 @@
+Package {
+    name:"watch"
+    toolchain:"0.0.22"
+    entry:"watch.main"
+    src:"src"
+    ffi:Ffi { symbols:["paint_window","dirty_tiles"] }
+}

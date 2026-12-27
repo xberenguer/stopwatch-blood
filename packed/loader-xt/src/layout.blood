@@ -1,0 +1,261 @@
+namespace xt
+
+fn width(i:Ins)->u32 {
+    if i.kind=="label" {0} else if i.long {6} else if i.kind.ends_with(".n") {2} else {3}
+}
+
+fn position(mut img:Image)->bool {
+    let changed=true
+    while changed {
+        changed=false
+        let pc=img.pool.len().to_u32()*4
+        for n in 0..img.bodies.len() {
+            pc=(pc+3)&0xfffffffc
+            img.bodies[n].pos=pc
+            for k in 0..img.bodies[n].ins.len() {
+                img.bodies[n].ins[k].pc=pc
+                let inst=img.bodies[n].ins[k]
+                if inst.kind=="label" {img.bodies[n].labels[inst.label.to_u64()]=pc}
+                pc+=width(inst)
+            }
+        }
+        img.next=(pc+3)&0xfffffffc
+        if img.next>32768 {return false}
+        // Long conditional jumps use the opposite condition over a J.
+        for n in 0..img.bodies.len() {
+            for k in 0..img.bodies[n].ins.len() {
+                let i=img.bodies[n].ins[k]
+                if i.long || i.label==0 || i.kind=="label" || i.kind=="j" {continue}
+                let delta=img.bodies[n].labels[i.label.to_u64()].to_i32()-i.pc.to_i32()
+                if encode(i.kind,i.d,i.x,i.y,delta,i.pc)==ENCODE_ERROR {
+                    if i.kind=="beqz.n" {img.bodies[n].ins[k].kind="beqz"}
+                    else if i.kind=="bnez.n" {img.bodies[n].ins[k].kind="bnez"}
+                    else {img.bodies[n].ins[k].long=true}
+                    changed=true
+                }
+            }
+        }
+    }
+    true
+}
+fn append_op(mut code:std.bytes.Bytes,k:str,d:u32,x:u32,y:u32,imm:i32)->bool needs {std.sys.Stdio} {
+    let pc=code.len().to_u32()
+    let word=encode(k,d,x,y,imm,pc)
+    if word==ENCODE_ERROR {
+        std.sys.Stdio.eprintln("Invalid $k d=$d x=$x y=$y imm=$imm at $pc")
+        return false
+    }
+    code.push_u16_le((word&65535).to_u16())
+    if !k.ends_with(".n") {code.push_byte((word>>16).to_u8())}
+    true
+}
+// Final pass on this checked unpack layout, after long-branch expansion.
+// Refer to the pre-compaction PC. The image check rejects other shapes.
+fn translated(p:u32)->u32 {
+    let n=p
+    if p>=0x0c1 {n-=2}
+    if p>=0x0fa {n-=2}
+    if p>=0x14a && p<=0x155 {n+=3}
+    if p>=0x15e {n-=3}
+    if p>=0x179 {n-=3}
+    if p>=0x1e6 {n-=2}
+    n
+}
+// Apply to the fixed 568 byte layout, before final instruction encoding.
+// Functions and literal addresses stay unchanged.
+fn mapped(p:u32)->u32 {
+    if p<0x4b || p>=568 {return p}
+    if p<=0x58 {return p+16}
+    if p<=0x67 {return p+14}
+    if p<=0x79 {return 0x75}
+    let out=p-4
+    if p>=0xe3 {out-=3}
+    if p>=0x1b7 {out-=2}
+    if p>=0x1c4 {out-=3}
+    out
+}
+fn small_op(mut code:std.bytes.Bytes,p:u32,kind:str,d0:u32,x0:u32,y:u32,v0:i32)->bool needs {std.sys.Stdio} {
+    // Only read constants and set registers here. Stop is checked
+    // before any data access. Use the zero for the clear loop too.
+    if p==0x4b {
+        if code.len()!=0x4b || kind!="l32r" {return false}
+        if !append_op(mut code,"l32r",12,0,0,-63) {return false}
+        if !append_op(mut code,"addi",12,12,0,88) {return false}
+        if !append_op(mut code,"movi.n",15,0,0,1) {return false}
+        if !append_op(mut code,"movi.n",9,0,0,0) {return false}
+        if !append_op(mut code,"movi.n",8,0,0,0) {return false}
+        if !append_op(mut code,"movi.n",13,0,0,0) {return false}
+        if !append_op(mut code,"movi.n",10,0,0,0) {return false}
+    }
+    let cur=mapped(p)
+    if cur.to_u64()!=code.len() {return false}
+    if p==0x58 {return kind=="movi.n" && d0==3 && v0==0}
+    if p>=0x67 && p<0x79 {
+        if p==0x67 {return kind=="l32r" && d0==12 && p.to_i32()+v0==12}
+        if p==0x6a {return kind=="addi" && d0==12 && x0==12 && v0==88}
+        return kind=="movi.n"
+    }
+    if p==0xe0 {return kind=="j" && p.to_i32()+v0==0x51}
+    if p==0x1c1 {return kind=="bnei" && d0==3}
+    let d=d0
+    let x=x0
+    let k=kind.clone()
+    let v=v0
+    if p==0x5d {
+        if k!="s32i.n" || d!=3 || x!=2 {return false}
+        d=9
+    }
+    // On the fallthrough value==54, its high nibble is 3, the
+    // exact two-bit mask for the old pointer alignment check.
+    if p==0x1b2 {
+        if k!="extui" || d!=2 || x!=14 || v!=2 {return false}
+        return append_op(mut code,"bnone",14,4,0,mapped(0x1bd).to_i32()-cur.to_i32())
+    }
+    if k=="l32r" || k=="j" || k=="call8" || k.starts_with("b") {
+        let t=p.to_i32()+v
+        if t<0 {return false}
+        let to=t.to_u32()
+        if p==0xdd {
+            if k!="bltu" || to!=0xe3 {return false}
+            k="bgeu"
+            to=0x51
+        }
+        if p==0x1b5 {return k=="beqz.n" && to==0x1bd}
+        if p==0x1b7 {
+            if k!="bnei" || d!=4 {return false}
+            d=3
+            x=12
+            to=0x1c6
+        }
+        if p==0x1ba {
+            if k!="bnei" || d!=3 {return false}
+            d=4
+            x=10
+            to=0x1bf
+        }
+        v=mapped(to).to_i32()-cur.to_i32()
+    }
+    append_op(mut code,k,d,x,y,v)
+}
+
+fn compact_emit(mut code:std.bytes.Bytes,pc:u32,kind:str,rd:u32,rx:u32,ry:u32,imm:i32)->bool needs {std.sys.Stdio} {
+    let here=translated(pc)
+    let k=kind.clone()
+    let d=rd
+    let x=rx
+    let y=ry
+    let v=imm
+    // Keep the primary base in a11. Once both prior counts have
+    // been read, a7 can hold the quotient and then the cap, 255.
+    if pc==0xbd {
+        if k!="add.n" || d!=4 || x!=5 || y!=4 {return false}
+        d=11
+    }
+    if pc==0xbf {return k=="s32i.n" && d==4 && x==1 && imm==0}
+    if pc==0xf8 {return k=="l32i.n" && d==6 && x==1 && imm==0}
+    if pc==0xfa {
+        if k!="addx2" || d!=6 || x!=5 || y!=6 {return false}
+        y=11
+    }
+    if pc==0x10d {
+        if k!="quou" || d!=11 || x!=2 || y!=4 {return false}
+        d=7
+    }
+    if pc==0x121 {
+        if k!="addx8" || d!=2 || x!=2 || y!=11 {return false}
+        y=7
+    }
+    if pc==0x13a {
+        if k!="movi" || d!=11 || imm!=255 {return false}
+        d=7
+    }
+    if pc==0x142 || pc==0x14f {
+        if k!="minu" || x!=11 {return false}
+        x=7
+    }
+    // After the primary update the new node is 2*node+bit.
+    // The selected prior address is prior+new_node. Move the
+    // existing update here without changing the memory order.
+    if pc==0x148 {
+        if k!="add.n" || d!=2 || x!=7 || y!=4 {return false}
+        if !small_op(mut code,here,"addx2",5,5,4,0) {return false}
+        x=14
+        y=5
+    }
+    if pc==0x155 {return k=="addx2" && d==5 && x==5 && y==4}
+    if pc==0x187 || pc==0x189 {
+        if d!=7 {return false}
+        d=11
+    }
+    if pc==0x189 || pc==0x18c {
+        if x!=7 {return false}
+        x=11
+    }
+    if pc==0x1a5 {
+        if k!="add.n" || y!=11 {return false}
+        y=7
+    }
+    // Share the two in-range jumps to the tops of the inner and outer loops.
+    if pc==0x15b {return k=="j" && pc.to_i32()+imm==0xd7}
+    if pc==0x176 {return k=="j" && pc.to_i32()+imm==0x79}
+    // On this edge the exact input and zero residual checks both passed.
+    // Count the three inverse passes in that already zero register.
+    if pc==0x1e4 {return k=="movi.n" && d==3 && imm==0}
+    if pc==0x1ff {
+        if k!="addi.n" || d!=3 || x!=3 || imm!=1 {return false}
+        d=9
+        x=9
+    }
+    if pc==0x201 {
+        if k!="bltui" || d!=3 {return false}
+        d=9
+    }
+    if k=="l32r" || k.starts_with("b") || k=="j" || k=="call8" {
+        let dest=pc.to_i32()+v
+        if dest<0 {return false}
+        if pc==0x158 {
+            if k!="bgeui" || dest!=0x15e {return false}
+            k="bltui"
+            dest=0xf2
+        }
+        if pc==0x173 {
+            if k!="bbci" || dest!=0x179 {return false}
+            k="bbsi"
+            dest=0x1d5
+        }
+        if dest<580 {dest=translated(dest.to_u32()).to_i32()}
+        v=dest-here.to_i32()
+    }
+    small_op(mut code,if pc==0x148 {here+3} else {here},k,d,x,y,v)
+}
+
+fn output_code(img:Image,resume:u32,mut code:std.bytes.Bytes,mut symbols:std.bytes.Bytes,mut entry:u32)->bool needs {std.sys.Stdio} {
+    for value in img.pool {code.push_u32_le(value)}
+    for b in img.bodies {
+        while code.len()%4!=0 {code.push_byte(0)}
+        if code.len()!=b.pos.to_u64() {return false}
+        let start=0x40380000u32+b.pos
+        if b.name=="blood_entry" {entry=start}
+        symbols.push_str("${b.name} $start\n")
+        for i in b.ins {
+            if i.kind=="label" {continue}
+            let v=i.imm
+            if i.kind=="l32r" {v-=i.pc.to_i32()}
+            else if i.kind=="call8" {
+                let found=i.target=="enter_watch"
+                if found {v=resume.to_i32()-i.pc.to_i32()}
+                for other in img.bodies {
+                    if other.name==i.target {found=true;v=other.pos.to_i32()-i.pc.to_i32();break}
+                }
+                if !found {std.sys.Stdio.eprintln("Missing call ${i.target}");return false}
+            } else if i.label!=0 {
+                v=b.labels[i.label.to_u64()].to_i32()-i.pc.to_i32()
+            }
+            if i.long {
+                if !compact_emit(mut code,i.pc,inverse(i.kind),i.d,i.x,0,6) || !compact_emit(mut code,i.pc+3,"j",0,0,0,v-3) {return false}
+            } else if !compact_emit(mut code,i.pc,i.kind,i.d,i.x,i.y,v) {return false}
+        }
+    }
+    while code.len()%4!=0 {code.push_byte(0)}
+    entry!=0 && img.next==580 && code.len()==556
+}

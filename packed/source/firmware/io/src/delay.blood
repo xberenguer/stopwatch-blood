@@ -1,0 +1,24 @@
+namespace io
+
+// ESP32-S3 SYSTIMER unit 0 uses a 16 MHz reference on the 40 MHz board.
+// A single sample is valid for less than one 32-bit wrap. All delays here
+// are shorter than one second, even the diagnostic USB-settling interval.
+@c_fn("timer_low",signal_safe:true)
+pub fn timer_low(mask:u32,failure:u32) -> u32 needs { Reg } {
+    Reg.write(0x60023004,0x40000000)
+    for trial in 0..256u32 {
+        if Reg.read(0x60023004) & 0x20000000 != 0 {
+            return Reg.read(0x60023044) & mask
+        }
+    }
+    failure
+}
+
+@c_fn("delay_us",signal_safe:true)
+pub fn delay_us(us:u32) needs { Reg } {
+    let first = timer_low(0xffffffff,0)
+    let ticks = us << 4
+    for spin in 0..(ticks+256) {
+        if timer_low(0xffffffff,0).wrapping_sub(first) >= ticks { return }
+    }
+}

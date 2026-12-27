@@ -1,0 +1,42 @@
+{
+  "replays": [
+    {
+      "injected_read_fault": "none",
+      "accepted": true,
+      "instructions": 3267162,
+      "row_reads": 15568,
+      "input_bytes": 4559,
+      "stage_bytes": 7784,
+      "inverse_writes": 1386,
+      "checksum_reads": 7784,
+      "alias_bytes": 7784,
+      "readback_bytes": 7784
+    },
+    {
+      "injected_read_fault": "checksum",
+      "accepted": false,
+      "instructions": 3247700,
+      "row_reads": 15568,
+      "input_bytes": 4559,
+      "stage_bytes": 7784,
+      "inverse_writes": 1386,
+      "checksum_reads": 7784,
+      "alias_bytes": 0,
+      "readback_bytes": 0
+    },
+    {
+      "injected_read_fault": "readback",
+      "accepted": false,
+      "instructions": 3247709,
+      "row_reads": 15568,
+      "input_bytes": 4559,
+      "stage_bytes": 7784,
+      "inverse_writes": 1386,
+      "checksum_reads": 7784,
+      "alias_bytes": 4,
+      "readback_bytes": 4
+    }
+  ],
+  "all_accesses_checked": true,
+  "decoded_sha256": "4b14a94c284e4fd3e1b06615773213753e770626732192a33f96b223fcb4c44a"
+}

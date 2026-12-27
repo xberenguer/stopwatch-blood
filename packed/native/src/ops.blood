@@ -1,0 +1,26 @@
+namespace xt
+
+// Registers count up from 1. Register 0 means no operand. Labels start
+// at 1 and are local to one function. Source registers can be overwritten.
+struct Op {
+    kind:str, d:u32=0,d2:u32=0,x:u32=0,y:u32=0,imm:u32=0,
+    target:str="", args:Vec<u32>
+}
+struct Func {
+    name:str, regs:u32=0, stack:u32=0, code:Vec<Op>
+}
+struct Program {
+    funcs:Vec<Func>, data:std.bytes.Bytes
+}
+
+// arg d,imm (0..5) at start. mov d,x. const d,imm. addr d,imm for
+// a stack address (byte offset in [0,stack)). data d,imm for a byte
+// offset into Program.data, placed directly after the 824-byte masks.
+// add/sub/mul/udiv/urem/and/or/xor/shl/shr d,x,y. shr is logical.
+// eq/ne/ltu/geu/lt/ge d,x,y -> 0 or 1. lt and ge are signed.
+// load8/load16/load32 d,x,imm  (unsigned, byte offset from x).
+// store8/store16/store32 x,y,imm (address x+imm, value y).
+// read32 d,x,imm and write32 x,y,imm for volatile peripheral accesses.
+// label imm. jmp imm. jz/jnz x,imm. trap. ret x,y (absent regs = 0).
+// call d,d2,target,args. First result in d, optional high word in d2.
+// The entry function must be named blood_entry. Target names must match.

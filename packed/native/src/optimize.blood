@@ -1,0 +1,155 @@
+namespace xt
+
+// Fold only single-definition values. Loop variables and the two arms of
+// if expressions have multiple definitions and stay in the dataflow graph.
+fn defs(f:Func) -> Vec<u32> {
+    let count=zeros(f.regs.to_u64()+1)
+    for o in f.code {
+        if o.d!=0 {count[o.d.to_u64()]+=1}
+        if o.d2!=0 {count[o.d2.to_u64()]+=1}
+    }
+    count
+}
+fn imm_kind(k:str)->bool {
+    k=="add" || k=="mul" || k=="or" || k=="xor" || k=="and" || k=="eq" || k=="ne"
+}
+fn fold(k:str,x:u32,y:u32,mut out:u32)->bool {
+    if k=="add" {out=x.wrapping_add(y)}
+    else if k=="sub" {out=x.wrapping_sub(y)}
+    else if k=="mul" {out=x.wrapping_mul(y)}
+    else if k=="and" {out=x&y}
+    else if k=="or" {out=x|y}
+    else if k=="xor" {out=x^y}
+    else if k=="shr" && y<32 {out=x>>y}
+    else if k=="shl" && y<32 {out=x<<y}
+    else if k=="udiv" && y!=0 {out=x/y}
+    else if k=="urem" && y!=0 {out=x%y}
+    else if k=="eq" {out=if x==y {1} else {0}}
+    else if k=="ne" {out=if x!=y {1} else {0}}
+    else if k=="ltu" {out=if x<y {1} else {0}}
+    else if k=="geu" {out=if x>=y {1} else {0}}
+    else {return false}
+    true
+}
+fn opt(mut f:Func) {
+    let n=f.regs.to_u64()+1
+    let count=defs(f)
+    let known=zeros(n)
+    let vals=zeros(n)
+    for i in 0..f.code.len() {
+        let o=f.code[i]
+        let d=o.d.to_u64()
+        let key=o.kind.clone()
+        let lhs=o.x
+        let rhs=o.y
+        if known[lhs.to_u64()]!=0 && known[rhs.to_u64()]==0 && imm_kind(key) {
+            lhs=o.y
+            rhs=o.x
+        }
+        let x=vals[lhs.to_u64()]
+        let y=vals[rhs.to_u64()]
+        let kx=known[lhs.to_u64()]!=0
+        let ky=known[rhs.to_u64()]!=0
+        let v=o.imm
+        let found=key=="const"
+        let change=""
+        if key=="mov" && kx {v=x;found=true}
+        else if kx && ky && fold(key,x,y,mut v) {found=true}
+        else if (key=="jz" || key=="jnz") && kx {
+            change=if (key=="jz")==(x==0) {"jmp"} else {"nop"}
+            lhs=0
+        } else if kx && x==0 && (key=="ltu" || key=="geu") {
+            change=if key=="ltu" {"ne0"} else {"eq0"}
+            lhs=rhs
+        } else if ky {
+            if (key=="shr" || key=="shl") && y<32 {
+                change=if y==0 {"mov"} else if key=="shr" {"srli"} else {"slli"}
+                v=y
+            } else if (key=="add" || key=="sub") && y<=127 {
+                change=if y==0 {"mov"} else if key=="add" {"inc"} else {"dec"}
+                v=y
+            } else if key=="ltu" && y==0 {v=0;found=true}
+            else if key=="geu" && y==0 {v=1;found=true}
+            else if key=="and" && y==0 {v=0;found=true}
+            else if (key=="or" || key=="xor") && y==0 {change="mov"}
+            else if (key=="ne" || key=="eq") && y==0 {change=if key=="eq" {"eq0"} else {"ne0"}}
+            else if key=="mul" && y==1 {change="mov"}
+            else if key=="mul" && y!=0 && (y&(y-1))==0 {
+                change="slli"
+                v=0
+                while (1u32<<v)!=y {v+=1}
+            } else if key=="and" && y!=0 && y<=65535 && (y&(y+1))==0 {
+                v=1
+                while (1u32<<v)<=y {v+=1}
+                change="mask"
+            }
+        }
+        if found {
+            if count[d]==1 {known[d]=1;vals[d]=v}
+            change="const"
+            lhs=0
+        }
+        if change!="" {
+            f.code[i].kind=move change
+            f.code[i].x=lhs
+            f.code[i].y=0
+            f.code[i].imm=v
+        }
+    }
+    // Remove unused pure values and inaccessible straight-line tails.
+    let runs=0u32
+    loop {
+        let uses=zeros(n)
+        for op in f.code {
+            uses[op.x.to_u64()]+=1
+            uses[op.y.to_u64()]+=1
+            for r in op.args {uses[r.to_u64()]+=1}
+        }
+        let removed=false
+        let dead=false
+        for j in 0..f.code.len() {
+            let o=f.code[j]
+            let k=o.kind
+            if k=="label" {dead=false}
+            if k=="nop" {continue}
+            if dead || (o.d!=0 && uses[o.d.to_u64()]==0 && k!="arg" && k!="read32" && k!="call") {
+                f.code[j]=Op {kind:"nop",args:Vec.new()}
+                removed=true
+            } else if k=="ret" || k=="jmp" || k=="trap" {dead=true}
+        }
+        runs+=1
+        if !removed || runs>=12 {break}
+    }
+}
+
+// Most register blocks fit the 10-bit byte displacement of a 32-bit
+// load or store. Share a page address without moving any access.
+fn io_pages(mut f:Func) {
+    let n=f.regs.to_u64()+1
+    let count=defs(f)
+    let uses=zeros(n)
+    let places=zeros(n)
+    for i in 0..f.code.len() {
+        let op=f.code[i]
+        uses[op.x.to_u64()]+=1
+        uses[op.y.to_u64()]+=1
+        for r in op.args {uses[r.to_u64()]+=1}
+        if op.kind=="const" {places[op.d.to_u64()]=i.to_u32()+1}
+    }
+    for i in 0..f.code.len() {
+        let r=f.code[i].x.to_u64()
+        if f.code[i].kind!="read32" && f.code[i].kind!="write32" {continue}
+        if count[r]!=1 || uses[r]!=1 || places[r]==0 || f.code[i].imm!=0 {continue}
+        let p=places[r].to_u64()-1
+        let addr=f.code[p].imm
+        if addr<0x10000 || (addr&3)!=0 {continue}
+        // The FRAME, LIVE and ROWS workspaces are plain private SRAM.
+        // Keep volatile ordering for every peripheral, including all
+        // addresses computed at run time.
+        if addr>=0x3fcb0000 && addr<0x3fcb2000 {
+            f.code[i].kind=if f.code[i].kind=="read32" {"load32"} else {"store32"}
+        }
+        f.code[p].imm=addr&0xfffffc00
+        f.code[i].imm=addr&1023
+    }
+}

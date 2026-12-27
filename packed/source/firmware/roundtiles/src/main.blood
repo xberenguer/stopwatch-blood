@@ -1,0 +1,172 @@
+namespace watch
+
+@repr(C)
+pub struct Rows { reserved:[u8;2048], window:u32 }
+@repr(C)
+pub struct Tile { words:[u16;7456] }
+@repr(C)
+pub struct Fonts { bytes:[u8;47259] }
+@repr(C)
+pub struct Sample { total:u64=0, lap:u64=0, laps:u32=0, flags:u32=0 }
+priv struct Label { buf:[u8;14]=[0u8;14] }
+
+// Write glyph indices directly. 0..9 are digits, 10 is the colon,
+// 11 the decimal point and 12 a space. Letter order is LAPRESTUM.
+@inline(never)
+// Compare only when the caller supplied a previous label length.
+// Both lengths are 8 or 11. A size change refreshes the whole clock.
+priv fn clock(mut label:Label,us:u64,old:u32) -> u32 {
+    let top=(us>>16).to_u32()
+    let low=((top%10000)<<16) | (us&65535).to_u32()
+    let cs=((top/10000)<<16) | (low/10000)
+    // The two punctuation bytes store glyphs 11 and 10 in their low bits.
+    // All other entries are tile spans of at least 44.
+    let codes:[u8]=if cs>=360000 { "VT+QO*,I*FD" } else { "ur+nk*gd" }
+    let n=codes.len().to_u32()
+    if old!=0 && old!=n { return 0x1fffff0 }
+    let result=0u32
+    let v=cs
+    let i=0u32
+    loop {
+        let span=codes[i.to_u64()].to_u32()
+        let d=span&15
+        if span>=44 {
+            let radix=if i==4 || i==7 { 6u32 } else { 10u32 }
+            d=v%radix
+            v=v/radix
+        }
+        if old==0 {
+            label.buf[i.to_u64()]=d.to_u8()
+        } else if d!=label.buf[i.to_u64()].to_u32() {
+            result=result | (((1u32<<((span>>5)+1))-1)<<(span&31))
+        }
+        i+=1
+        if i==n {break}
+    }
+    if old==0 {n} else {result}
+}
+
+@c_fn("dirty_tiles",signal_safe:true)
+pub fn dirty_tiles(previous:Sample,current:Sample) -> u32 {
+    let label=Label {}
+    let n=clock(mut label,current.total,0)
+    clock(mut label,previous.total,n)
+}
+
+@inline(never)
+priv fn digits(mut label:Label,code:u32,base:u32,offset:u32) -> u32 {
+    let n=offset
+    let v=code
+    loop {
+        label.buf[n.to_u64()]=(v%base).to_u8()
+        n+=1
+        v=v/base
+        if v==0 { break }
+    }
+    n
+}
+
+@inline(never)
+priv fn text(n:u32,mut tile:Tile,fonts:Fonts,geometry:u32,value:Label,layout:u32) {
+    let base=geometry & 65535
+    let origin=geometry>>16
+    let shade=layout>>20
+    // Layout stores 721 minus the baseline. Keep x relative to the strip.
+    let baseline=(layout>>10)&1023
+    let left=(layout&1023).wrapping_sub(origin)
+    let i=n
+    while i!=0 {
+        i-=1
+        let glyph=value.buf[i.to_u64()].to_u32()
+        // Read all six consecutive fields of the selected glyph.
+        let m=base.wrapping_add(glyph*7).wrapping_add(2)
+        let w=fonts.bytes[m.to_u64()].to_u32()
+        let h=fonts.bytes[m.wrapping_add(1).to_u64()].to_u32()
+        let advance=fonts.bytes[m.wrapping_add(2).to_u64()].to_u32()
+        let top=fonts.bytes[m.wrapping_add(3).to_u64()].to_u32()
+        let lo=fonts.bytes[m.wrapping_add(4).to_u64()].to_u32()
+        let hi=fonts.bytes[m.wrapping_add(5).to_u64()].to_u32()
+        let start=left
+        left=left.wrapping_add(advance)
+        if glyph==11 && shade==242 { shade=148 }
+        if start.to_i32()>=16 || left.to_i32()<=0 || glyph==12 { continue }
+        let data=base.wrapping_add(if base==0 { 78u32 } else { 155u32 }).wrapping_add(lo).wrapping_add(hi<<8)
+        let pos=start
+        for idx0 in 0..w {
+            let x=pos.wrapping_add(idx0)
+            if x>=16 { continue }
+            let dst=x.wrapping_mul(466).wrapping_add(baseline).wrapping_sub(top)
+            let idx=idx0
+            for y in 0..h {
+                let packed=fonts.bytes[data.wrapping_add(idx>>1).to_u64()].to_u32()
+                let alpha=if idx&1==0 { packed>>4 } else { packed&15 }
+                // RGB565 discards two low bits. Divide by 60 in one step.
+                let l=shade.wrapping_mul(alpha)/60
+                // Swapped RGB565. The five-bit gray appears at bits 8 and 3.
+                // The upper and lower three green bits wrap across the byte boundary.
+                let rgb=(l>>1)*264 | (l<<13) | (l>>3)
+                tile.words[dst.wrapping_sub(y).to_u64()]=rgb.to_u16()
+                idx=idx.wrapping_add(w)
+            }
+        }
+    }
+}
+
+@c_fn("paint_window",signal_safe:true)
+pub fn paint_window(rows:Rows,mut tile:Tile,fonts:Fonts,sample:Sample,battery:i32) {
+    for i in 0..7456u32 { tile.words[i.to_u64()]=0 }
+    let strip=rows.window
+    if strip>=30 { return }
+    let window=strip<<20
+    let label=Label {}
+    // Left edges below use the advances of the checked 824-byte face.
+    // The percent sign advances 30 pixels and each digit advances 19.
+    if battery>=0 {
+        label.buf[0]=10
+        let n=digits(mut label,battery.to_u32(),10,1)
+        text(n,mut tile,fonts,window,label,((58u32<<20)|(477u32<<10)|233)-((19*n+11)>>1))
+        return
+    }
+    let n=clock(mut label,sample.total,0)
+    let geometry=2676u32
+    let main_layout=(242u32<<20)|(468u32<<10)|76
+    if n==8 {
+        geometry=17747
+        main_layout=(242u32<<20)|(459u32<<10)|74
+    }
+    text(n,mut tile,fonts,window|geometry,label,main_layout)
+    let running=sample.flags&1
+    let time_bits=(sample.total.to_u32() | (sample.total>>32).to_u32())
+    // PAUSE, START, RESUME on the left. LAP or RESET on the right.
+    let code=0xf75251u32
+    let layout=(108u32<<20)|(603u32<<10)|127
+    if window>=(14u32<<20) {
+        code=if running!=0 { 0x35cfu32 } else { 0x108ca33u32 }
+        layout=if time_bits==0 { (58u32<<20)|(603u32<<10)|283 }
+            else { (108u32<<20)|(603u32<<10)|283 }
+        if running!=0 {layout+=12}
+    } else if running==0 {
+        if time_bits==0 {code=0x129ba13u32} else {layout-=7
+            code=0x211952b1u32}
+    }
+    let k=digits(mut label,code,32,0)
+    text(k,mut tile,fonts,window|16458,label,layout)
+    let saved_laps=sample.laps
+    if saved_laps!=0 {
+        // LAP and a space advance 39 pixels. Each digit adds 10.
+        let digitsN=digits(mut label,saved_laps,10,0)
+        let count=digits(mut label,0x6b9ecu32,32,digitsN)
+        text(count,mut tile,fonts,window|16458,label,((88u32<<20)|(396u32<<10)|234)-count*5)
+        let lap=clock(mut label,sample.lap,0)
+        text(lap,mut tile,fonts,window|44791,label,if lap==8 { (158u32<<20)|(365u32<<10)|183 } else { (158u32<<20)|(365u32<<10)|165 })
+    }
+}
+
+pub fn main() -> u8 {
+    let rows=Rows { reserved:[0u8;2048],window:0 }
+    let tile=Tile { words:[0u16;7456] }
+    let fonts=Fonts { bytes:[0u8;47259] }
+    paint_window(rows,mut tile,fonts,Sample {},-1)
+    let _=dirty_tiles(Sample {},Sample {})
+    0
+}

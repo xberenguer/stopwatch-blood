@@ -1,0 +1,14 @@
+{
+  "testing/guest.c": "b246e8ddc77638a8d0f6e0ae759e4eaed0c1e321d7eaa2226be95bf690657a8d",
+  "testing/qemu.S": "daa239ef1be19b9ebeb7d9d510e11030204a2a3c9bd62575fc501b885e57bf9f",
+  "testing/check.py": "3d50b962b16f9cfe6ef9296605860dd6a9369a1aaa1a84cfc548d3f8ef777eaf",
+  "testing/vectors.py": "29355feff0f9a9dec0cd8975edda0d4841d525a7d1943b6179314d99b51f615f",
+  "testing/expected.json": "4968c6db1d810b194b3b168b8f98109dd04767cc0b767d3eec449dbb33c04bed",
+  "testing/frames.json": "0f4d07fb598e24126c624c9f42338909a12bf168e91fe400d9f62230e5456f2d",
+  "testing/board/events.json": "3a397417e4ef3aa84b24f62555e56da18871798ca68a5bec08197e09fbe574bc",
+  "testing/reference.rs": "6e74d78ceabb413652c51b2d6cca7bfbee981d57a72e010178fca3967553b46f",
+  "testing/reference.sha256": "8ed1c651da02ba5452e0732073dda5fae833bca23c6d7b4696b1dbe49f5e7291",
+  "docs/blood-cpu.json": "34a4ccd6e8bdbbcdbf46ba08a834624d67a8155d4ebdae6f9509257f48d89200",
+  "docs/rust-cpu.json": "6639000b067cf6602e1d922ba57c3620a5114010a756a91e58fd65ddbd3b6c4d",
+  "docs/comparison.json": "124f27184e6dbd329bb8a65d2b6ac90226547c2cd2ab066739319b9ac65af0ad"
+}

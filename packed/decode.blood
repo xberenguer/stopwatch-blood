@@ -1,0 +1,139 @@
+
+// Standalone cold loader. All geometry is fixed by the checked input ELF.
+// The counters use free DRAM and the future font buffer and the tentative result
+// reuses the tile buffer. No writes to the code alias until verification.
+pub extern service Chip {
+    fn get(addr:u32)->u32 = "read32"
+    fn put(addr:u32,v:u32) = "write32"
+    fn byte(addr:u32)->u32 = "read8"
+    fn wbyte(addr:u32,v:u32) = "write8"
+    fn run() = "enter_watch"
+}
+
+// The host places the temporary image immediately below 0x3fcae000.
+// In the tile range [0x3fcac000,0x3fcae000), bit 13 is always clear.
+// After exactly SIZE bytes it becomes set. Both strides divide SIZE. Use the same end in all three loops.
+
+@inline(never)
+fn unpack(stop:u32)->bool needs { Chip } {
+    // Accept only the exact end address fixed at build time. Check it
+    // on every input read and require exact consumption at the end.
+    if stop!=STOP {return false}
+    let a=WORK
+    loop {Chip.put(a,0); a+=4; if a==TEMP {break}}
+    let input=SRC
+    input+=88
+    let scale=1u32
+    let code=0u32
+    // pos packs the nibble position times 16 plus the previous opcode.
+    let pos=0u32
+    let prev=0u32
+    let borrow=0u32
+    let n=0u32
+    loop {
+        // Code uses the live position as its selector row. Positions
+        // 4 and 5 occur only for op below 8. Pool and data rows replace
+        // it unconditionally. The last aligned pool byte leaves 15,
+        // so the first instruction begins with row 15.
+        // There are 88 rows of 24 models, each with 16 nodes.
+        if n<POOL*2 {pos=72+(n&7)}
+        // The fixed data region spans three groups split on 512-byte
+        // boundaries at a +27 byte displacement. n counts half bytes.
+        if n>=CODE*2 {pos=14+(n&1)+((((n+54)>>10)&3)<<4)}
+        let row=WORK+((pos+(pos<<1))<<8)
+        // All 256 values stay inside the current 768-byte row.
+        let shift=Chip.byte(SRC+pos)
+        let primary=row+(((prev>>(shift&15))&15)<<5)
+        let prior=row+((16+((prev>>(shift>>4))&7))<<5)
+        let node=1u32
+        loop {
+            while (scale>>24)==0 {
+                if input>=STOP {return false}
+                scale=scale<<8
+                code=(code<<8)+Chip.byte(input)
+                input+=1
+            }
+            let q=prior+node*2
+            let p=primary+node*2
+            let a=Chip.byte(q)
+            let b=a+Chip.byte(q+1)+1
+            let bias=(32*a+18)/b
+            let z=Chip.byte(p)
+            let all=8*(z+Chip.byte(p+1))+34
+            let cut=(scale/all)*(8*z+bias+1)
+            let bit=0u32
+            if code>=cut {
+                code-=cut
+                cut=scale-cut
+                bit=1
+            }
+            scale=cut
+            let px=p+bit
+            Chip.wbyte(px,std.num.min(255u32,Chip.byte(px)+1))
+            let qx=q+bit
+            Chip.wbyte(qx,std.num.min(255u32,Chip.byte(qx)+1))
+            node=node*2+bit
+            if node>=16 {break}
+        }
+        let nib=node-16
+        prev=(prev<<4)+nib
+        if pos<16 {pos=nib}
+        pos+=16
+        let i=n>>1
+        n+=1
+        if (n&1)!=0 {continue}
+        let value=((prev>>4)&15)+(nib<<4)
+        // Subtract the PC bias one byte at a time, including any
+        // borrow from the lower bytes. End it at the instruction boundary.
+        // In the high half, rows 17 and 21 mark the first byte of
+        // L32R and CALL8. The updated position is now 33 or 37.
+        // No high half from a pool or data row can produce those.
+        let tag=pos.wrapping_sub(32)
+        if tag==1 {borrow=((i+3)>>2)<<8}
+        if tag==5 {borrow=((i+4)>>2)<<6}
+        let ptr=TEMP+i
+        Chip.wbyte(ptr,value.wrapping_sub(borrow))
+        borrow=(borrow+255-value)>>8
+        // After a complete code byte, pos is in 32..47, 64..79 or 96..103.
+        // The final two-byte group and all three-byte ends reset at 72+.
+        if pos>=72 {pos=pos&15; borrow=0}
+        // Group aligned ENTRY and first-byte 0xc0 (including MEMW)
+        // into a spare 3-byte context. This changes no emitted bytes.
+        if (value==54 && (ptr&3)==0) || (nib==12 && pos==32) {pos=36}
+        // Give a three-byte instruction starting in 0x00 its own history.
+        if nib==0 && pos==32 {pos=35}
+        if ((ptr+1)&8192)!=0 {break}
+    }
+    if input!=STOP || code!=0 {return false}
+    for run in 0..3u32 {
+        let p=TEMP+CODE+202
+        loop {
+            let q=p
+            Chip.wbyte(q+2,Chip.byte(q).wrapping_add(Chip.byte(q+2)).wrapping_sub(7))
+            p+=1
+            if p==TEMP+CODE+664 {break}
+        }
+    }
+    let check=2166136261u32
+    let a=TEMP
+    loop {check=(check^Chip.byte(a)).wrapping_mul(16777619);a+=1; if (a&8192)!=0 {break}}
+    if check!=EXPECT {return false}
+    let j=TEMP
+    let out=ALIAS
+    loop {
+        let word=Chip.get(j)
+        Chip.put(out,word)
+        if Chip.get(out)!=word {return false}
+        out+=4
+        j+=4
+        if (j&8192)!=0 {break}
+    }
+    true
+}
+
+@c_fn("blood_entry",signal_safe:true)
+pub fn entry() needs { Chip } {
+    if unpack(STOP) {Chip.run()}
+    while true {}
+}
+pub fn main() {provide { Chip } {entry()} }

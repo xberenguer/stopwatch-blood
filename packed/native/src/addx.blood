@@ -1,0 +1,42 @@
+namespace xt
+
+// Fold an adjacent shift and add. The shift must define a temporary
+// used only here. Labels, calls and any intervening writes block fusion.
+fn addx(mut f:Func) {
+    let count=defs(f)
+    let uses=zeros(f.regs.to_u64()+1)
+    for op in f.code {
+        uses[op.x.to_u64()]+=1
+        uses[op.y.to_u64()]+=1
+        for v in op.args {uses[v.to_u64()]+=1}
+    }
+    let prev=0u64
+    for i in 0..f.code.len() {
+        if f.code[i].kind=="nop" {continue}
+        let j=prev
+        prev=i
+        if i==j || f.code[j].kind!="slli" || f.code[i].kind!="add" {continue}
+        let amount=f.code[j].imm
+        let d=f.code[j].d
+        if amount<1 || amount>3 || d==0 || count[d.to_u64()]!=1 || uses[d.to_u64()]!=1 {continue}
+        let x=f.code[j].x
+        let y=if f.code[i].x==d {f.code[i].y} else if f.code[i].y==d {f.code[i].x} else {0}
+        if y==0 {continue}
+        f.code[i].kind=if amount==1 {"addx2"} else if amount==2 {"addx4"} else {"addx8"}
+        f.code[i].x=x
+        f.code[i].y=y
+        f.code[j]=Op {kind:"nop",args:Vec.new()}
+    }
+}
+
+test "ADDx scales the first operand, including reversed source order" {
+    let f=Func {name:"index",regs:4,code:Vec.new()}
+    f.code.push(Op {kind:"slli",d:3,x:2,imm:2,args:Vec.new()})
+    f.code.push(Op {kind:"add",d:4,x:1,y:3,args:Vec.new()})
+    addx(mut f)
+    assert f.code[0].kind=="nop"
+    assert f.code[1].kind=="addx4" && f.code[1].x==2 && f.code[1].y==1
+    assert encode("addx2",2,3,4,0,0)==0x902340
+    assert encode("addx4",2,3,4,0,0)==0xa02340
+    assert encode("addx8",2,3,4,0,0)==0xb02340
+}

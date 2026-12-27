@@ -1,0 +1,19 @@
+namespace panel
+
+pub extern service Bus {
+    fn read32(addr:u32) -> u32 = "read32"
+    fn write32(addr:u32, value:u32) = "write32"
+    fn pin(pin:u32, mode:u32, mux:u32) = "prepare_pin"
+    fn delay_us(t:u32) = "delay_us"
+}
+
+// Compilation root only. No hardware calls are executed by the build.
+pub fn main() {
+    provide { Bus } {
+        panel_init()
+        panel_show()
+        panel_hide()
+        let words = [0u16;1]
+        let _ = panel_band(words,0,0,2,1)
+    }
+}

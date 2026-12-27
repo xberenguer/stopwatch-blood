@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Build the complete image in an isolated tree. The watch and loader use
+# separate Xtensa backends with shared parsing and encoding.
+set -euo pipefail
+umask 077
+ulimit -c 0
+export LC_ALL=C PYTHONOPTIMIZE=0 PYTHONDONTWRITEBYTECODE=1
+export BLOOD_THREADS=1 BLOOD_JOBS=1 BLOOD_OBJ_CACHE=0
+export BLOOD="${BLOOD:-blood}" XTENSA_PREFIX="${XTENSA_PREFIX:-xtensa-esp32s3-elf-}"
+check=0
+ref=${STOPWATCH_REFERENCE:-}
+out=
+while (( $# )); do
+  case "$1" in
+    --verify) check=1; shift ;;
+    --reference) ref=${2:?Missing reference directory}; shift 2 ;;
+    --out) out=${2:?Missing output directory}; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+if [[ -n $out ]]; then
+  [[ ! -L $out ]] || { echo "Output is a symbolic link" >&2; exit 2; }
+  out=$(realpath -m -- "$out")
+  if [[ -e $out || -L $out ]]; then echo "Output path already exists" >&2; exit 2; fi
+elif (( !check )); then
+  echo "Missing --out or --verify" >&2; exit 2
+fi
+if (( check )); then
+  ref=$(realpath -e -- "${ref:?Missing --reference or STOPWATCH_REFERENCE}")
+  export QEMU_XTENSA="${QEMU_XTENSA:-$(command -v qemu-xtensa-static || command -v qemu-xtensa)}"
+  for tool in "${RUSTC:-rustc}" "${CXX:-g++}" "${XTENSA_PREFIX}"{as,gcc,ld,objcopy,objdump} python3 "$QEMU_XTENSA"; do
+    command -v "$tool" >/dev/null || { echo "Missing dependency: $tool" >&2; exit 2; }
+  done
+fi
+case $("$BLOOD" --version) in
+  'blood 0.0.22 '*) ;;
+  *) echo 'Expected Blood 0.0.22' >&2; exit 2 ;;
+esac
+root=$(cd "$(dirname "$0")/.." && pwd)
+TMPDIR=$(realpath -e -- "${TMPDIR:-/tmp}")
+work=$(mktemp -d -- "$TMPDIR/packed-watch.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export TMPDIR="$work" XDG_CACHE_HOME="$work/cache"
+cd "$work"
+mkdir base
+cp -R "$root/packed" .
+cp -R "$root/package" base/
+cp -R packed/native packed/source base/
+cp "$root/source/standard/masks.bin" base/source/standard/
+for file in base/native/package.blood base/native/src/*.blood; do
+  target="packed/loader-xt/${file#base/native/}"
+  if [[ ! -e $target ]]; then cp "$file" "$target"; fi
+done
+compile() {
+  local src=$1 exe=$2
+  (cd "$src" && "$BLOOD" --db "$work/cache-$exe" build --release --opt z -o "$work/$exe")
+  rm -rf -- "$work/cache-$exe"
+}
+compile base/native watch-xt
+compile base/package s3-pack
+compile packed/encoder encode
+compile packed/loader-xt loader-xt
+./watch-xt base/source base/source/standard/masks.bin watch.bin.elf watch.bin.map
+./s3-pack watch.bin.elf watch.bin
+./s3-pack --check watch.bin.elf watch.bin
+
+mkdir image
+cp -R packed/loader image/source
+mkdir -p image/source/firmware/release/src
+./encode watch.bin.elf packed/decode.blood image/source/firmware/release/src/main.blood image/link
+./loader-xt image/source image/link image/load.elf image/load.map
+./s3-pack image/load.elf image/load.bin
+./s3-pack --check image/load.elf image/load.bin
+wc -c image/load.bin
+sha256sum image/load.bin
+if (( check )); then
+  source packed/tests/run
+fi
+if [[ -n $out ]]; then
+  mkdir -- "$out"
+  cp image/load.{bin,elf,map} watch.bin{,.elf,.map} "$out/"
+  if (( check )); then cp -R reports "$out/"; fi
+fi

@@ -1,0 +1,9 @@
+Package {
+    name: "panel"
+    toolchain: "0.0.22"
+    entry: "panel.main"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["read32","write32","prepare_pin","delay_us","panel_init","panel_show","panel_hide","panel_band"]
+    }
+}
