@@ -74,25 +74,415 @@ fn mapped(p:u32)->u32 {
     if p>=0x1c4 {out-=3}
     out
 }
+// Offset in the 556-byte input layout to location in the output.
+// Three constants disappear, the entry points move with the pool.
+fn at31(pc:u32)->u32 {
+    if pc>=556 {return pc}
+    let n=pc
+    if pc>=0x10 {n-=4}
+    if pc>=0x1c {n-=8}
+    if pc==0x63 || pc==0x196 {n+=1}
+    if pc>=0x65 {n-=1}
+    if pc>=0x176 {n-=1}
+    if pc>=0x199 {n-=2}
+    if pc>=0x1d1 {n+=6}
+    if pc>=0x1e4 {n-=3}
+    if pc>=0x1f2 {n-=1}
+    if pc>=0x20c {n-=3}
+    n
+}
+// The input positions refer to the checked 540-byte unpacker layout.
+fn separate(pc:u32)->u32 {
+    if pc>=540 {return pc}
+    let n=pc
+    if pc>=0x10 {n-=4}
+    if pc>=0x20 {n-=4}
+    if pc>=0x6b {n+=2}
+    if pc>=0x82 {n-=1}
+    if pc>=0xac {n+=2}
+    if pc>=0xbd {n-=3}
+    if pc>=0x106 {n-=1}
+    if pc>=0x140 {n-=6}
+    if pc>=0x1c7 {n-=3}
+    if pc>=0x1fe {n+=3}
+    n
+}
+// The entry point already owns a 32-byte windowed frame. The
+// unpack routine has no stack accesses and makes no calls.
+// Keep that caller frame and its final CALL8. Length and input failures stop in the entry guard.
+// All remaining failures and a returning watch use the final stop.
+fn plain(pc:u32)->u32 {
+    let old=separate(pc)
+    if old<0x1e || old>=524 {return old}
+    if old<0x37 {return 0x1e}
+    if old<0x1ab {return old-25}
+    if old<0x1af {return 0x193}
+    if old==0x20a {return 0x1fb}
+    old-28
+}
+// Map the preceding 508-byte decoder into its barrier-aware layout.
+fn previous(pc:u32)->u32 {
+    let at=plain(pc)
+    if at>=508 {return at}
+    let n=at
+    if at>=0x60 {n+=1}
+    if at>=0x62 {n-=2}
+    if at>=0x6a {n-=2}
+    if at>=0x158 {n+=32}
+    if at>=0x17c {n-=1}
+    if at>=0x180 {n-=2}
+    if at>=0x182 {n-=2}
+    n
+}
+// Delete the two input address operations, two initializers,
+// the jump after the length guard and the second copy address op.
+// A single ADDMI starts the biased input cursor from WORK.
+fn folded(pc:u32)->u32 {
+    let i=previous(pc)
+    if i<=0x1e {return i}
+    if i<=0x24 {return 0x1e}
+    if i<=0x26 {return 0x20}
+    if i<=0x2c {return 0x22}
+    if i<=0x34 {return i-10}
+    if i==0x37 {return 0x2a}
+    if i<=0xfe {return i-10}
+    if i<=0x1e8 {return i-13}
+    i-16
+}
+// At a first byte the relocation carry is zero and a5 holds tag-33.
+// A low nibble 3 means a wide access, 14 and 15 are narrow.
+// The transfer at the next three bytes is the original MEMW.
+fn prefix(mut code:std.bytes.Bytes)->bool needs {std.sys.Stdio} {
+    if !append_op(mut code,"beqi",5,2,0,12) {return false}
+    if !append_op(mut code,"addi",2,3,0,-46) {return false}
+    if !append_op(mut code,"bgeui",2,2,0,26) {return false}
+    if !append_op(mut code,"addi",6,6,0,-21) {return false}
+    if !append_op(mut code,"addi.n",6,6,0,15) {return false}
+    if !append_op(mut code,"movi",2,0,0,192) {return false}
+    if !append_op(mut code,"s8i",2,14,0,0) {return false}
+    if !append_op(mut code,"movi.n",2,0,0,32) {return false}
+    if !append_op(mut code,"s8i",2,14,0,1) {return false}
+    if !append_op(mut code,"s8i",13,14,0,2) {return false}
+    if !append_op(mut code,"addi.n",14,14,0,3) {return false}
+    append_op(mut code,"addi.n",10,10,0,6)
+}
+fn transfer(mut code:std.bytes.Bytes)->bool needs {std.sys.Stdio} {
+    if code.len()!=0x1f4 {return false}
+    if !append_op(mut code,"memw",0,0,0,0) {return false}
+    if !append_op(mut code,"dsync",0,0,0,0) {return false}
+    if !append_op(mut code,"isync",0,0,0,0) {return false}
+    if !append_op(mut code,"call8",0,0,0,0x66dc-0x1fd) {return false}
+    append_op(mut code,"j",0,0,0,0)
+}
+fn folded_skip(pc:u32)->bool {
+    pc==0x103 || (pc>0x120 && pc<0x140) || pc==0x1c4
+}
+fn fold_op(mut code:std.bytes.Bytes,pc:u32,k:str,d:u32,x:u32,y:u32,v:i32)->bool needs {std.sys.Stdio} {
+    let pos=folded(pc)
+    if !folded_skip(pc) && code.len()!=pos.to_u64() {return false}
+    let old=separate(pc)
+    let at=plain(pc)
+    let was=if old<0x37 {0u32} else {previous(pc)}
+    if was==0x1e {return k=="addmi" && d==12 && x==2 && v==-4608}
+    if was==0x21 {return k=="addi" && d==12 && v==112}
+    if was==0x28 || was==0x2a {return k=="movi.n" && v==0}
+    if was==0x2e {
+        if k!="l32r" || d!=4 {return false}
+        return append_op(mut code,k,3,0,0,-0x24)
+    }
+    // The two length loads must agree before any access. Input
+    // exhaustion also branches here with a2=biased limit and
+    // a3 below 94, so both errors remain in this stop loop.
+    if was==0x31 {return k=="beq" && d==2 && x==4 && append_op(mut code,"bne",2,3,0,0)}
+    if was==0x34 {return k=="j"}
+    if was==0x37 {
+        if k!="l32r" || d!=2 {return false}
+        if !append_op(mut code,"l32r",8,0,0,4-0x2a) {return false}
+        return append_op(mut code,"addmi",12,8,0,-9984)
+    }
+    if was==0x3d {return k=="s32i.n" && d==9 && x==2 && append_op(mut code,k,10,8,0,0)}
+    if was==0x3f {return k=="addi.n" && v==4 && append_op(mut code,k,8,8,0,4)}
+    if was==0x41 {return k=="l32r" && d==3 && append_op(mut code,k,13,0,0,8-0x37)}
+    if was==0x44 {return k=="bne" && append_op(mut code,k,8,13,0,-10)}
+    if was==0xa8 {return k=="bgeu" && d==12 && x==2 && append_op(mut code,k,12,2,0,0x27-0x9e)}
+    if was==0xb1 {return k=="l8ui" && d==4 && x==12 && v==0 && append_op(mut code,k,d,x,0,10)}
+    // Propagate the negative of the signed quotient by 256.
+    // The first pool byte always resets carry after the byte store.
+    if was==0x17b {return k=="sub" && d==5 && x==7 && y==5 && append_op(mut code,"srai",13,5,0,8)}
+    if was==0x17e {return k=="srli" && d==13 && x==5 && v==8 && append_op(mut code,"neg",13,13,0,0)}
+    if at==0x5e {
+        if k!="addi.n" || d!=3 || x!=2 || v!=14 {return false}
+        return append_op(mut code,"addi",3,2,0,86)
+    }
+    if at==0x65 {return k=="slli" && d==2 && x==2 && v==4 && append_op(mut code,"addx2",3,2,3,0)}
+    if at==0x68 {return k=="add.n" && d==3 && x==3 && y==2}
+    // Preserve a5 through both address normalizations.
+    if at==0x14b {return k=="addi.n" && d==5 && x==2 && v==4 && append_op(mut code,k,11,2,0,4)}
+    if at==0x14d {return k=="srli" && d==5 && x==5 && v==2 && append_op(mut code,k,11,11,0,2)}
+    if at==0x150 {return k=="slli" && d==13 && x==5 && v==6 && append_op(mut code,k,13,11,0,6)}
+    if at==0x156 {
+        if k!="add.n" || d!=14 || x!=11 || y!=2 {return false}
+        if !append_op(mut code,k,d,x,y,v) {return false}
+        return prefix(mut code)
+    }
+    if at==0x179 {
+        if k!="bnei" || d!=4 || x!=10 {return false}
+        return append_op(mut code,"bnez.n",4,0,0,4)
+    }
+    if at==0x17e {return k=="bnez.n" && d==4}
+    if at==0x180 {return k=="movi.n" && d==3 && v==35}
+    if old==0x1b {
+        if k!="l32r" || d!=10 || v!=-35 {return false}
+        return append_op(mut code,"l32r",2,0,0,-27)
+    }
+    if old==0x1e {return k=="call8" && v==22}
+    if old==0x21 {return k=="beqz.n" && d==10 && v==14}
+    if old==0x23 {return k=="memw"}
+    if old==0x26 {return k=="dsync"}
+    if old==0x29 {return k=="isync"}
+    if old==0x2c {return k=="call8" && pc.to_i32()+v==0x66dc}
+    if old==0x2f {return k=="j" && v==0}
+    if old==0x32 || old==0x1ad || old==0x20a {return k=="retw.n"}
+    if old==0x34 {return k=="entry" && d==1 && v==48}
+    if old==0x1a9 {
+        if k!="beqz.n" || d!=9 || v!=6 {return false}
+        return append_op(mut code,"bnez",9,0,0,0x200-0x19b)
+    }
+    if old==0x1ab {return k=="movi.n" && d==2 && v==0}
+    if old==0x208 {
+        if k!="movi.n" || d!=2 || v!=1 {return false}
+        return transfer(mut code)
+    }
+    // Both cutoffs are multiples of eight. Offset the shared
+    // quotient by two so that the first cutoff is exactly 128.
+    if pc==0x68 {
+        if k!="movi" || d!=2 || v!=1008 {return false}
+        if !append_op(mut code,"srli",4,10,0,3) {return false}
+        return append_op(mut code,"addi.n",4,4,0,2)
+    }
+    if pc==0x6b {
+        if k!="bgeu" || d!=10 || x!=2 || v!=9 {return false}
+        return append_op(mut code,"bgeui",4,14,0,9)
+    }
+    if pc==0x74 {
+        if k!="l32r" || d!=2 || v!=-104 {return false}
+        return append_op(mut code,"movi",2,0,0,1737)
+    }
+    if pc==0x77 {
+        if k!="bltu" || d!=10 || x!=2 || v!=19 {return false}
+        return append_op(mut code,"bltu",4,2,0,15)
+    }
+    if pc==0x7f {
+        if k!="addi" || d!=2 || x!=10 || v!=56 {return false}
+        return true
+    }
+    if pc==0x82 {
+        if k!="extui" || d!=2 || x!=2 || y!=10 || v!=2 {return false}
+        return append_op(mut code,k,2,4,7,2)
+    }
+    // Keep each 768-byte row intact, with the 8 prior banks first.
+    if pc==0xa9 {
+        if k!="slli" || d!=4 || x!=4 || v!=5 {return false}
+        if !append_op(mut code,"addi.n",4,4,0,8) {return false}
+        return append_op(mut code,k,d,x,y,v)
+    }
+    if pc==0xba {return k=="addi" && d==2 && x==2 && v==16}
+    if pc==0x100 {
+        if k!="slli" || d!=4 || x!=4 || v!=3 {return false}
+        if !append_op(mut code,"movi.n",6,0,0,34) {return false}
+        return append_op(mut code,"addx8",4,4,6,0)
+    }
+    if pc==0x103 {return k=="addi" && d==4 && x==4 && v==34}
+    // Both addresses are bank + 2*node + bit. Update primary
+    // first. The prior address is always below the primary base.
+    if pc==0x120 {
+        if k!="add.n" || d!=2 || x!=6 || y!=4 {return false}
+        if !append_op(mut code,"addx2",5,5,4,0) {return false}
+        if !append_op(mut code,"add.n",6,11,5,0) {return false}
+        if !append_op(mut code,"mov.n",2,6,0,0) {return false}
+        if !append_op(mut code,"l8ui",4,2,0,0) {return false}
+        if !append_op(mut code,"addi.n",4,4,0,1) {return false}
+        // 255+1 is the only increment with bit eight set.
+        // Leave that byte untouched instead of storing 255 again.
+        if !append_op(mut code,"bbsi",4,8,0,6) {return false}
+        if !append_op(mut code,"s8i",4,2,0,0) {return false}
+        if !append_op(mut code,"add.n",6,14,5,0) {return false}
+        return append_op(mut code,"bgeu",2,11,0,-15)
+    }
+    if pc==0x122 {return k=="movi" && d==7 && v==255}
+    if pc==0x125 || pc==0x135 {return k=="l8ui" && d==6 && x==2 && v==0}
+    if pc==0x128 || pc==0x138 {return k=="addi.n" && d==6 && x==6 && v==1}
+    if pc==0x12a || pc==0x13a {return k=="minu" && d==6 && x==7 && y==6}
+    if pc==0x12d || pc==0x13d {return k=="s8i" && d==6 && x==2 && v==0}
+    if pc==0x130 {return k=="addx2" && d==5 && x==5 && y==4}
+    if pc==0x133 {return k=="add.n" && d==2 && x==14 && y==5}
+    // Retain the exclusive end. A cursor starting at end-743
+    // first has all mask bits set after exactly 462 increments.
+    if pc==0x1aa {
+        if k!="addi.n" || d!=2 || x!=14 || v!=1 {return false}
+        return append_op(mut code,k,14,14,0,1)
+    }
+    if pc==0x1ac {
+        if k!="bbsi" || d!=2 || x!=13 || v!=6 {return false}
+        return append_op(mut code,k,14,13,0,6)
+    }
+    if pc==0x1be {
+        if k!="addmi" || d!=6 || x!=2 || v!=-256 {return false}
+        return append_op(mut code,"movi",6,0,0,743)
+    }
+    if pc==0x1c1 {
+        if k!="addmi" || d!=2 || x!=6 || v!=-512 {return false}
+        return append_op(mut code,"sub",2,14,6,0)
+    }
+    if pc==0x1c4 {return k=="addi" && d==2 && x==2 && v==50}
+    if pc==0x1c7 || pc==0x1ca || pc==0x1d2 {
+        if (k!="l8ui" && k!="s8i") || x!=2 || (v!=76 && v!=78) {return false}
+        return append_op(mut code,k,d,x,y,v+25)
+    }
+    if pc==0x1d7 {
+        if k!="bne" || d!=2 || x!=6 || v!=-16 {return false}
+        return append_op(mut code,"bnall",2,6,0,-16)
+    }
+    // a12 equals STOP minus ten after the exact input length check.
+    if pc==0x1fb {
+        if k!="l32r" || d!=3 || v!=-479 {return false}
+        return append_op(mut code,"addmi",3,12,0,-11520)
+    }
+    let disp=v
+    if k.starts_with("b") || k=="l32r" || k=="call8" || k=="j" {
+        let dest=pc.to_i32()+v
+        if dest<0 || dest==12 || dest==28 || folded_skip(dest.to_u32()) {return false}
+        let target=separate(dest.to_u32())
+        if target==0x1ab {disp=0x200-pos.to_i32()}
+        else {
+            if (target>=0x1e && target<0x37) || target==0x1ad || target>=0x208 {return false}
+            disp=folded(dest.to_u32()).to_i32()-pos.to_i32()
+        }
+    }
+    append_op(mut code,k,d,x,y,disp)
+}
+
+fn last_op(mut code:std.bytes.Bytes,p:u32,kind:str,rd:u32,rx:u32,ry:u32,delta:i32)->bool needs {std.sys.Stdio} {
+    let pos=at31(p)
+    let k=kind.clone()
+    let d=rd
+    let x=rx
+    let y=ry
+    let v=delta
+    if p==0x63 {return k=="retw.n"}
+    if p==0x196 {return k=="sub" && d==5 && x==5 && y==6}
+    if !folded_skip(pos) && code.len()!=folded(pos).to_u64() {return false}
+    // STOP is compared before dereferencing anything. Derive the
+    // input cursor from that argument. The selector uses WORK.
+    if p==0x4b {
+        if k!="l32r" || d!=12 || v!=-63 {return false}
+        return fold_op(mut code,pos,"addmi",12,2,0,-4608)
+    }
+    if p==0x4e {
+        if k!="addi" || d!=12 || x!=12 || v!=94 {return false}
+        v=112
+    }
+    if p==0x61 {
+        if k!="movi.n" || d!=2 || v!=0 {return false}
+        return fold_op(mut code,pos,"j",0,0,0,at31(0x1ca).to_i32()-pos.to_i32())
+    }
+    if p==0xa2 {
+        if k!="l32r" || d!=2 || v!=-150 {return false}
+        return fold_op(mut code,pos,"addmi",2,4,0,-10240)
+    }
+    if p==0xa7 {
+        if k!="l8ui" || d!=2 || x!=2 || v!=0 {return false}
+        v=172
+    }
+    if p==0x170 {
+        if k!="addi" || d!=5 || x!=3 || v!=-32 {return false}
+        v=-33
+    }
+    if p==0x173 {
+        if k!="bnei" || d!=5 || x!=1 {return false}
+        k="bnez.n"
+        x=0
+    }
+    if p==0x17e {
+        if k!="bnei" || d!=5 || x!=5 {return false}
+        x=4
+    }
+    // Keep TEMP in a11 through the inverse passes and the hash.
+    if p==0x189 {
+        if k!="l32r" || d!=5 {return false}
+        d=11
+    }
+    if p==0x18c {
+        if k!="add.n" || d!=14 || x!=5 || y!=2 {return false}
+        x=11
+    }
+    if p==0x194 {
+        if k!="add.n" || d!=5 || x!=13 || y!=7 {return false}
+        return fold_op(mut code,pos,"sub",5,7,5,0)
+    }
+    // The checked high endpoint is still in a2. Bias both ends by
+    // 76 bytes and compensate at every individual byte access.
+    if p==0x1ce {
+        if k!="l32r" || d!=2 || v!=-442 {return false}
+        if !fold_op(mut code,pos,"addmi",6,2,0,-256) {return false}
+        if !fold_op(mut code,pos+3,"addmi",2,6,0,-512) {return false}
+        return fold_op(mut code,pos+6,"addi",2,2,0,50)
+    }
+    if p==0x1d1 || p==0x1d4 || p==0x1dc {
+        if x!=2 || (k!="l8ui" && k!="s8i") {return false}
+        v+=76
+    }
+    if p==0x1e1 {return k=="l32r" && d==4 && v==-457}
+    if p==0x1e4 {
+        if k!="bne" || d!=2 || x!=4 {return false}
+        x=6
+    }
+    if p==0x1ef {
+        if k!="l32r" || d!=2 || v!=-487 {return false}
+        return fold_op(mut code,pos,"mov.n",2,11,0,0)
+    }
+    if p==0x209 {return k=="l32r" && d==2 && v==-513}
+    if p==0x212 || p==0x223 || p==0x225 {
+        if p!=0x212 {
+            if d!=2 {return false}
+            d=11
+        }
+        if p!=0x225 {
+            if x!=2 {return false}
+            x=11
+        }
+    }
+    if k=="l32r" || k=="call8" || k=="j" || k.starts_with("b") {
+        let target=p.to_i32()+v
+        if target<0 || target==12 || target==20 || target==24 {return false}
+        v=at31(target.to_u32()).to_i32()-pos.to_i32()
+        if p==0x1e9 {
+            if target!=0x1ce || k!="bltui" {return false}
+            v+=3
+        }
+    }
+    fold_op(mut code,pos,k,d,x,y,v)
+}
+
 fn small_op(mut code:std.bytes.Bytes,p:u32,kind:str,d0:u32,x0:u32,y:u32,v0:i32)->bool needs {std.sys.Stdio} {
     // Only read constants and set registers here. Stop is checked
     // before any data access. Use the zero for the clear loop too.
     if p==0x4b {
-        if code.len()!=0x4b || kind!="l32r" {return false}
-        if !append_op(mut code,"l32r",12,0,0,-63) {return false}
-        if !append_op(mut code,"addi",12,12,0,88) {return false}
-        if !append_op(mut code,"movi.n",15,0,0,1) {return false}
-        if !append_op(mut code,"movi.n",9,0,0,0) {return false}
-        if !append_op(mut code,"movi.n",8,0,0,0) {return false}
-        if !append_op(mut code,"movi.n",13,0,0,0) {return false}
-        if !append_op(mut code,"movi.n",10,0,0,0) {return false}
+        if code.len()!=folded(at31(0x4b)).to_u64() || kind!="l32r" {return false}
+        if !last_op(mut code,0x4b,"l32r",12,0,0,-63) {return false}
+        if !last_op(mut code,0x4e,"addi",12,12,0,94) {return false}
+        if !last_op(mut code,0x51,"movi.n",15,0,0,1) {return false}
+        if !last_op(mut code,0x53,"movi.n",9,0,0,0) {return false}
+        if !last_op(mut code,0x55,"movi.n",8,0,0,0) {return false}
+        if !last_op(mut code,0x57,"movi.n",13,0,0,0) {return false}
+        if !last_op(mut code,0x59,"movi.n",10,0,0,0) {return false}
     }
     let cur=mapped(p)
-    if cur.to_u64()!=code.len() {return false}
+    if !folded_skip(at31(cur)) && folded(at31(cur)).to_u64()!=code.len() {return false}
     if p==0x58 {return kind=="movi.n" && d0==3 && v0==0}
     if p>=0x67 && p<0x79 {
         if p==0x67 {return kind=="l32r" && d0==12 && p.to_i32()+v0==12}
-        if p==0x6a {return kind=="addi" && d0==12 && x0==12 && v0==88}
+        if p==0x6a {return kind=="addi" && d0==12 && x0==12 && v0==94}
         return kind=="movi.n"
     }
     if p==0xe0 {return kind=="j" && p.to_i32()+v0==0x51}
@@ -109,7 +499,7 @@ fn small_op(mut code:std.bytes.Bytes,p:u32,kind:str,d0:u32,x0:u32,y:u32,v0:i32)-
     // exact two-bit mask for the old pointer alignment check.
     if p==0x1b2 {
         if k!="extui" || d!=2 || x!=14 || v!=2 {return false}
-        return append_op(mut code,"bnone",14,4,0,mapped(0x1bd).to_i32()-cur.to_i32())
+        return last_op(mut code,cur,"bnone",14,4,0,mapped(0x1bd).to_i32()-cur.to_i32())
     }
     if k=="l32r" || k=="j" || k=="call8" || k.starts_with("b") {
         let t=p.to_i32()+v
@@ -135,7 +525,7 @@ fn small_op(mut code:std.bytes.Bytes,p:u32,kind:str,d0:u32,x0:u32,y:u32,v0:i32)-
         }
         v=mapped(to).to_i32()-cur.to_i32()
     }
-    append_op(mut code,k,d,x,y,v)
+    last_op(mut code,cur,k,d,x,y,v)
 }
 
 fn compact_emit(mut code:std.bytes.Bytes,pc:u32,kind:str,rd:u32,rx:u32,ry:u32,imm:i32)->bool needs {std.sys.Stdio} {
@@ -230,13 +620,20 @@ fn compact_emit(mut code:std.bytes.Bytes,pc:u32,kind:str,rd:u32,rx:u32,ry:u32,im
 }
 
 fn output_code(img:Image,resume:u32,mut code:std.bytes.Bytes,mut symbols:std.bytes.Bytes,mut entry:u32)->bool needs {std.sys.Stdio} {
-    for value in img.pool {code.push_u32_le(value)}
+    if img.pool.len()!=11 || img.pool[0]!=0x3fc991ee || img.pool[1]!=0x3fc9a754 ||
+       img.pool[2]!=0x3fcac198 || img.pool[3]!=0x3fc98000 || img.pool[4]!=13880 ||
+       img.pool[5]!=0x3fcadd7e || img.pool[6]!=0x3fcadf4c || img.pool[10]!=0x3fc964e4 {return false}
+    for j in 0..img.pool.len() {
+        if j==0 {code.push_u32_le(img.pool[j]-10)}
+        else if j!=3 && j!=4 && j!=5 && j!=6 && j!=10 {code.push_u32_le(img.pool[j])}
+    }
     for b in img.bodies {
-        while code.len()%4!=0 {code.push_byte(0)}
-        if code.len()!=b.pos.to_u64() {return false}
-        let start=0x40380000u32+b.pos
+        if b.name=="blood_entry" && code.len()!=24 {return false}
+        if b.name!="blood_entry" && (b.name!="release__unpack" || code.len()!=30) {return false}
+        if code.len()!=folded(at31(b.pos)).to_u64() {return false}
+        let start=0x40380000u32+folded(at31(b.pos))
         if b.name=="blood_entry" {entry=start}
-        symbols.push_str("${b.name} $start\n")
+        if b.name=="blood_entry" {symbols.push_str("${b.name} $start\n")}
         for i in b.ins {
             if i.kind=="label" {continue}
             let v=i.imm
@@ -256,6 +653,7 @@ fn output_code(img:Image,resume:u32,mut code:std.bytes.Bytes,mut symbols:std.byt
             } else if !compact_emit(mut code,i.pc,i.kind,i.d,i.x,i.y,v) {return false}
         }
     }
-    while code.len()%4!=0 {code.push_byte(0)}
-    entry!=0 && img.next==580 && code.len()==556
+    if code.len()!=515 {return false}
+    code.push_byte(0)
+    entry==0x40380018 && img.next==580 && code.len()==516
 }

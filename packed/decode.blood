@@ -10,6 +10,15 @@ pub extern service Chip {
     fn run() = "enter_watch"
 }
 
+// This source provides the base decoder for the fixed layout pass.
+// The loader compiler fuses the MEMW and its access, maps data to
+// rows 88..93, and combines aligned entry and zero prediction into row 36.
+// It drops the 0xc0 special case. The final instruction and state checks
+// in the independent verification use the resulting fused representation.
+// The final pass biases both input bounds by ten bytes and loads
+// from cursor+10. The code register starts at zero.
+// Clearing finishes with both history and the first subtraction
+// register equal to TEMP. The host compensates the first pool byte.
 // The host places the temporary image immediately below 0x3fcae000.
 // In the tile range [0x3fcac000,0x3fcae000), bit 13 is always clear.
 // After exactly SIZE bytes it becomes set. Both strides divide SIZE. Use the same end in all three loops.
@@ -22,7 +31,7 @@ fn unpack(stop:u32)->bool needs { Chip } {
     let a=WORK
     loop {Chip.put(a,0); a+=4; if a==TEMP {break}}
     let input=SRC
-    input+=88
+    input+=94
     let scale=1u32
     let code=0u32
     // pos packs the nibble position times 16 plus the previous opcode.
@@ -35,11 +44,11 @@ fn unpack(stop:u32)->bool needs { Chip } {
         // 4 and 5 occur only for op below 8. Pool and data rows replace
         // it unconditionally. The last aligned pool byte leaves 15,
         // so the first instruction begins with row 15.
-        // There are 88 rows of 24 models, each with 16 nodes.
+        // The final layout uses 94 rows of 24 models, each with 16 nodes.
         if n<POOL*2 {pos=72+(n&7)}
-        // The fixed data region spans three groups split on 512-byte
-        // boundaries at a +27 byte displacement. n counts half bytes.
-        if n>=CODE*2 {pos=14+(n&1)+((((n+54)>>10)&3)<<4)}
+        // The base pass groups data by 512-byte boundaries. The final
+        // layout uses an eight-byte displacement. n counts half bytes.
+        if n>=CODE*2 {pos=14+(n&1)+((((n+56)>>10)&3)<<4)}
         let row=WORK+((pos+(pos<<1))<<8)
         // All 256 values stay inside the current 768-byte row.
         let shift=Chip.byte(SRC+pos)

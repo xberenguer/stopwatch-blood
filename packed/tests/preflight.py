@@ -12,10 +12,11 @@ fixtures = tests / 'fixtures'
 report = json.loads((tests / 'expected.json').read_text())
 with (tests / 'sizes.csv').open() as stream:
     sizes = list(csv.DictReader(stream))
-assert len(sizes) == 32
+assert len(sizes) == 38
+assert [r['revision'] for r in sizes[2:]] == [f'range-{i}' for i in range(1, 37)]
 maps = {
     'watch.bin.map': '4ba095cba2b54e2103df88a89118722d6a12d096ba7784a843c064f7cb017499',
-    'image/load.map': 'e32fc87341d687487344ae0068735d1d6bd9ef35f03afaa87257a30664d651bc',
+    'image/load.map': '6be2d416eb50ae2a6fd59b971912516a03c660c3b566b22bd5030b1595c94a6a',
     'packed/tests/fixtures/fallback.bin.map': 'f16b25f370376ad70f9a5f274f7901abe410ca52be3907f1c18fa49571976a1d',
 }
 for path, expected in maps.items():

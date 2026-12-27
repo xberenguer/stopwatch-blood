@@ -1,47 +1,47 @@
 {
   "status": "offline only",
   "payload_bytes": 7872,
-  "payload_sha256": "67047a54584efc0dde57bddd7d77754723802e35c887dbb44cb29c86bbc374b5",
+  "payload_sha256": "d539f36da0b33605ccfaf455ca7a5ad781d5f47d5a5626060e345fa1660173ff",
   "image": {
-    "total_bytes": 5280,
-    "sha256": "12d96e5e42ab7534996e36e775674920c795f6e019fc83d5f2e9d6fae814adc9",
+    "total_bytes": 5184,
+    "sha256": "2b8868db52041dd6b030f35261b083070c5b788f46228dd54b70d4dd12173994",
     "parts": {
       "header_and_descriptors": 40,
-      "loader_including_literals": 556,
+      "loader_including_literals": 516,
       "raw_watch_data": 0,
-      "history_selectors": 88,
-      "packed_stream": 4559,
-      "data_padding": 1,
+      "history_selectors": 94,
+      "packed_stream": 4496,
+      "data_padding": 2,
       "tail_padding": 3,
       "xor": 1,
       "sha256": 32
     },
     "sectors": 2,
-    "over_one_sector": 1184,
+    "over_one_sector": 1088,
     "optimized_rust_bytes": 9952,
-    "smaller_than_rust": 4672,
-    "smaller_than_fallback": 2912,
-    "invalid_images_rejected": 17
+    "smaller_than_rust": 4768,
+    "smaller_than_fallback": 3008,
+    "invalid_images_rejected": 19
   },
   "stream": {
-    "table_sha256": "e88519588c02708211701ac20eaebd3d9a5b4bf47bb6f20c66b193f91e01cf51",
-    "bytes": 4559,
-    "sha256": "f88a0e9fc04df95fe278c0978185457b966e43dd5d9fe3a513bb9e131204a359",
+    "table_sha256": "7389e625144a13460709153fe78d17ed2c9b2ebc9eb2893ee4f0113552d794e4",
+    "bytes": 4496,
+    "sha256": "74060837e894bdfeb1f469addbbfb6f0a4dfe68c9fd51f93226134917741ab35",
     "restored_bytes": 7784,
-    "restored_sha256": "4b14a94c284e4fd3e1b06615773213753e770626732192a33f96b223fcb4c44a"
+    "restored_sha256": "14cde22c036b0562bdc3160786b9949deb171a2aeda27ad194043962d9413027"
   },
   "guard_checks": {
     "positive": 1,
-    "negative": 86,
-    "range_checks": 9,
+    "negative": 95,
+    "range_checks": 12,
     "checked_physical_bytes": 131072,
-    "staged_and_copied_sha256": "4b14a94c284e4fd3e1b06615773213753e770626732192a33f96b223fcb4c44a",
+    "staged_and_copied_sha256": "14cde22c036b0562bdc3160786b9949deb171a2aeda27ad194043962d9413027",
     "unchanged_destination_on_failure": true
   },
   "handoff": {
     "guest_pcs": [
-      "0x1000002c",
-      "0x10000048",
+      "0x10000018",
+      "0x1000001e",
       "0x100066dc",
       "0x100070e0",
       "0x1000710c"
@@ -67,7 +67,7 @@
   },
   "behavior": {
     "cpu": {
-      "elf_sha256": "e0b77388ef6c83862dd3a23a831eb8269a8c125b07519c9f1eef1291668988d6",
+      "elf_sha256": "3baa880360dc3345658cca804648d5a2342c9b43f6cde068cc4057125445aa85",
       "abi": "native",
       "entry": "0x403801f8",
       "guest_code_base": "0x3fc964e4",
@@ -82,7 +82,7 @@
       },
       "instructions_unchanged": true,
       "adjusted_code_pointers": 0,
-      "iram_sha256": "50f993b59178e292976c622388744993fc8990f154432c7355c3024157357448",
+      "iram_sha256": "9c77e72f5af9b9fc4bc6d9d24e3ab8318ad9ac16e6a63302e6a23f5ed496d3b6",
       "dram_sha256": "e2efec154b8757cf3b2c1ffeb71c5896c9e19ef3fb2c0399dd1b17d42da02127",
       "emulator": "Linux user-mode QEMU Xtensa dc233c",
       "scope": "Four exported CPU routines with scripted inputs. No board boot, display I/O or timing.",

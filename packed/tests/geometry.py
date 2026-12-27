@@ -24,7 +24,7 @@ for size in sizes:
   else:
    assert r.returncode==0 and s.exists() and link.exists()
    c={k:int(n) for k,n in re.findall(r'priv const (\w+):u32 = (\d+)',s.read_text())}
-   assert c['SIZE']==size and c['TEMP']+size==0x3fcae000 and c['WORK']+67584==c['TEMP']
-   assert 0x3fc9b800<=c['WORK'] and c['TEMP']>=0x3fcac000 and c['STOP']<=0x3fc9b800
+   assert c['SIZE']==size and c['TEMP']+size==0x3fcae000 and c['WORK']+72260==c['TEMP']
+   assert 0x3fc9a5bc<=c['WORK'] and c['TEMP']>=0x3fcac000 and c['STOP']<=0x3fc9a5bc
    examples.append([size,'accepted',hex(c['TEMP']),hex(c['WORK'])])
 print(json.dumps(dict(canonical_inputs=examples,executed=0),indent=2))

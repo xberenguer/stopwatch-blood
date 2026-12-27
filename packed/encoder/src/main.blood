@@ -2,7 +2,7 @@ namespace s3pack
 
 // Select the history bits for each row by replaying that row's nibble
 // events independently. Shorter output wins, then larger remaining range.
-// Tie order is fixed. Only the 88 winners go into the target image.
+// Tie order is fixed. Only the 94 winners go into the target image.
 fn choose(events:[u32])->u8 {
     let best=0u32
     let count=0xffffffffu32
@@ -32,6 +32,10 @@ fn choose(events:[u32])->u8 {
                 node=2*node+bit
             }
         }
+        // Compare the remaining ranges at a common byte precision.
+        // Normalization is for ranking only. No extra byte is emitted.
+        assert scale>0
+        while scale<0x1000000 {scale=scale<<8;n+=1}
         if n<count || (n==count && scale>residual) {
             best=shifts
             count=n
@@ -46,16 +50,29 @@ fn select_shifts(blob:[u8],pool:u64,code:u64,mut shifts:Vec<u8>)->bool {
     let seq=Vec.new<u32>()
     let op=0u32
     let pos=0u32
-    let history=0u32
-    for i in 0..blob.len() {
+    let history=(0x3fcae000u64-blob.len()).to_u32()
+    let i=0u64
+    while i<blob.len() {
         // The loader uses the position register itself for pool rows.
         if i==pool {pos=0;op=15}
         let b=blob[i].to_u32()
+        // Only use a reserved symbol at the start of a code instruction.
+        // The three prefix bytes remain part of the restored PC count.
+        if i>=pool && i<code && pos==0 {
+            if b==192 && i+3<code && blob[i+1]==32 && blob[i+2]==0 {
+                i+=3
+                b=blob[i].to_u32()
+                let low=b&15
+                if low==2 && b>=15 {b-=15}
+                else if low==8 || low==9 {b+=6}
+                else {return false}
+            } else if b&15==3 || b&15>=14 {return false}
+        }
         for half in 0..2u32 {
             let row=16*pos+op
             if i<pool {row=72+((i.to_u32()*2+half)&7)}
-            if i>=code {row=14+half+(((i.to_u32()+27)>>9)&3)*16}
-            if row>=88 {return false}
+            if i>=code {row=86+half+(((i.to_u32()+8)>>9)&3)*2}
+            if row>=94 {return false}
             let nib=(b>>(4*half))&15
             row_ids.push(row)
             history=((history&0xfffff)<<4)+nib
@@ -64,9 +81,10 @@ fn select_shifts(blob:[u8],pool:u64,code:u64,mut shifts:Vec<u8>)->bool {
             pos+=1
         }
         if pos==6 || (pos==4 && op>=8) {pos=0}
-        if (b==54 && i%4==0) || (b==192 && pos==2 && op==0) {pos=2;op=4} else if b==0 && pos==2 && op==0 {op=3}
+        if (b==54 && i%4==0) || (b==0 && pos==2 && op==0) {pos=2;op=4}
+        i+=1
     }
-    for row in 0..88u32 {
+    for row in 0..94u32 {
         let events=Vec.new<u32>()
         for j in 0..row_ids.len() {if row_ids[j]==row {events.push(seq[j])}}
         shifts.push(choose(events))
@@ -80,23 +98,36 @@ fn encode_stream(blob:[u8],pool:u64,code:u64,mut out:std.bytes.Bytes) -> bool {
     if !select_shifts(blob,pool,code,mut shifts) {return false}
     for value in shifts {out.push_byte(value)}
     let hist=Vec.new<u32>()
-    for i in 0..67584u64 {hist.push(0)}
+    for i in 0..72192u64 {hist.push(0)}
     let words=Vec.new<u32>()
     let low=0u64
     let scale=1u32
     let prev=0u32
-    let history=0u32
+    let history=(0x3fcae000u64-blob.len()).to_u32()
     let op=0u32
     let pos=0u32
-    for i in 0..blob.len() {
+    let i=0u64
+    while i<blob.len() {
         // The loader uses the position register itself for pool rows.
         if i==pool {pos=0;op=15}
         let value=blob[i].to_u32()
+        // Only use a reserved symbol at the start of a code instruction.
+        // The three prefix bytes remain part of the restored PC count.
+        if i>=pool && i<code && pos==0 {
+            if value==192 && i+3<code && blob[i+1]==32 && blob[i+2]==0 {
+                i+=3
+                value=blob[i].to_u32()
+                let low=value&15
+                if low==2 && value>=15 {value-=15}
+                else if low==8 || low==9 {value+=6}
+                else {return false}
+            } else if value&15==3 || value&15>=14 {return false}
+        }
         for half in 0..2u32 {
             let row=16*pos+op
             if i<pool {row=72+((i.to_u32()*2+half)&7)}
-            if i>=code {row=14+half+(((i.to_u32()+27)>>9)&3)*16}
-            if row>=88 {return false}
+            if i>=code {row=86+half+(((i.to_u32()+8)>>9)&3)*2}
+            if row>=94 {return false}
             let shift=shifts[row.to_u64()].to_u32()
             let key=(history>>(shift&15))&15
             let secondary=((history>>(shift>>4))&7)<<5
@@ -134,7 +165,8 @@ fn encode_stream(blob:[u8],pool:u64,code:u64,mut out:std.bytes.Bytes) -> bool {
             pos+=1
         }
         if pos==6 || (pos==4 && op>=8) {pos=0}
-        if (value==54 && i%4==0) || (value==192 && pos==2 && op==0) {pos=2;op=4} else if value==0 && pos==2 && op==0 {op=3}
+        if (value==54 && i%4==0) || (value==0 && pos==2 && op==0) {pos=2;op=4}
+        i+=1
     }
     words.push((low>>24).to_u32())
     words.push(((low>>16)&255).to_u32())
@@ -160,12 +192,13 @@ fn prepare(args:Vec<str>) -> bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sy
     let p=Plan {}
     if !read_elf(elf,mut p) || p.data.size<824 || p.code.size+p.data.size>14912 {return false}
     // Reserve the first 8 KiB of the future tile for the staging interval.
-    // Pin its end, keep all 88 rows disjoint and preserve the input bound.
+    // Pin its end, keep all 94 rows disjoint and preserve the input bound.
     let size=p.code.size+p.data.size
     if size==0 || size>8192 || size%4!=0 {return false}
     let stage=0x3fcae000u64-size
-    let work=stage-67584
-    if stage<0x3fcac000 || work<0x3fc9b800 || work%4!=0 {return false}
+    // Include the short cleared gap between the table and the stage.
+    let work=stage-72260
+    if stage<0x3fcac000 || work<0x3fc9a5bc || work%4!=0 {return false}
     let payload=elf[p.code.start..p.code.start+p.code.size]
     let pool=p.entry-IRAM
     for i in 0..pool/4 {
@@ -209,13 +242,16 @@ fn prepare(args:Vec<str>) -> bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sy
             buf[j]=x
         }
     }
+    // The first staged octet subtracts the initial cursor. The pool
+    // resets the borrow immediately after storing the low byte.
+    buf[0]=buf[0].wrapping_add((stage&255).to_u8())
     let packed=std.bytes.Bytes.new()
     if !encode_stream(buf,pool,p.code.size,mut packed) {return false}
     let src=DRAM
     let dest=DRAM-p.code.size
     let shift=dest-(IRAM-ALIAS)
     let stop=src+packed.len()
-    if stop>0x3fc9b800 || shift<4096 || shift+pool>=32768 {return false}
+    if stop>0x3fc9a5bc || stop>work || shift<4096 || shift+pool>=32768 {return false}
     let check=2166136261u32
     for b in payload {check=(check^b.to_u32()).wrapping_mul(16777619)}
     for b in original {check=(check^b.to_u32()).wrapping_mul(16777619)}
@@ -234,7 +270,7 @@ fn prepare(args:Vec<str>) -> bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sy
     while input.len()%4!=0 {input.push_byte(0)}
     std.sys.Fs.write_atomic(args[2],text)?
     std.sys.Fs.write_atomic(args[3],input)?
-    std.sys.Stdio.eprintln("${p.code.size} bytes, $pool literal bytes, ${packed.len()} bytes including 88 selectors")
+    std.sys.Stdio.eprintln("${p.code.size} bytes, $pool literal bytes, ${packed.len()} bytes including 94 selectors")
     true
 }
 

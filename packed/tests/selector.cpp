@@ -1,4 +1,4 @@
-// Verify the 88 selector bytes by scoring all 256 choices in each row.
+// Verify the 94 selector bytes by scoring all 256 choices in each row.
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -33,9 +33,11 @@ struct Event {
     unsigned prev;
     unsigned nib;
 };
-std::vector<Event> groups[88];
-void events(Raw raw) {
-    unsigned prev = 0, state = 0;
+std::vector<Event> groups[94];
+bool events(Raw raw) {
+    unsigned prev = 0x3fcae000u - Total, state = 0;
+    unsigned barriers = 0;
+    raw[0] = static_cast<Byte>(raw[0] + (prev & 255));
     for (int i = 0; i < Total; i++) {
         if (i == Pool)
             state = 15;
@@ -48,11 +50,29 @@ void events(Raw raw) {
             raw[i + 2] = z >> 16;
         }
         unsigned v = raw[i];
+        if (state < 16 && i >= Pool && i < Code) {
+            // Encode a barrier and its following memory access as a single
+            // symbol. The byte index still counts the three barrier bytes.
+            if (v == 192 && i + 3 < Code && raw[i + 1] == 32 && raw[i + 2] == 0) {
+                i += 3;
+                ++barriers;
+                const unsigned b = raw[i], op = b & 15;
+                if (op != 2 && op != 8 && op != 9)
+                    return false;
+                v = op == 2 ? b - 15 : b + 6;
+                if (v > 255)
+                    return false;
+            } else if ((v & 15) == 3 || (v & 15) >= 14) {
+                return false;
+            }
+        }
         for (int j = 0; j < 2; j++) {
             unsigned row = i < (Pool)  ? 72 + ((2 * i + j) & 7)
-                           : i >= Code ? 14 + j + 16 * ((i + 27) / 512 % 4)
+                           : i >= Code ? 86 + j + 2 * ((i + 8) / 512 % 4)
                                        : state;
             unsigned nib = (v >> (j * 4)) & 15;
+            if (row >= 94)
+                return false;
             groups[row].push_back({prev, nib});
             prev = (prev << 4) + nib;
             if (state < 16)
@@ -61,11 +81,10 @@ void events(Raw raw) {
         }
         if (state >= 96 || state / 8 == 9)
             state &= 15;
-        if ((v == 54 && i % 4 == 0) || (state == 32 && v == 192))
+        if ((v == 54 && i % 4 == 0) || (state == 32 && v == 0))
             state = 36;
-        else if (state == 32 && v == 0)
-            state = 35;
     }
+    return barriers == 171;
 }
 double score(int row, int a, int b) {
     Byte table[768] = {};
@@ -98,10 +117,11 @@ int main(int argc, char **argv) {
         return 2;
     if (!read_watch(argv[1]))
         return 2;
-    events(original);
+    if (!events(original))
+        return 1;
     std::ifstream image(argv[2], std::ios::binary);
     image.seekg(32);
-    for (int row = 0; row < 88; row++) {
+    for (int row = 0; row < 94; row++) {
         double best = 1e8;
         int id = 0;
         for (int trial = 0; trial < 256; trial++) {
@@ -116,6 +136,6 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    puts("All 88 selectors independently matched.");
+    puts("All 94 selectors independently matched.");
     return 0;
 }

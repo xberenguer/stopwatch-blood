@@ -57,7 +57,7 @@ fn xt_relative(kind:str, d:u32, x:u32, delta:i64, pc:u32) -> u32 {
     }
     let cond = if kind=="beq" { 1u32 } else if kind=="bne" { 9 }
         else if kind=="bltu" { 3 } else if kind=="bgeu" { 11 }
-        else if kind=="blt" { 2 } else if kind=="bge" { 10 } else { 0 }
+        else if kind=="blt" { 2 } else if kind=="bge" { 10 } else if kind=="bnall" { 12 } else { 0 }
     let field = xt_field(delta-4,8)
     if cond==0 || field==ENCODE_ERROR { return ENCODE_ERROR }
     7 | (x<<4) | (d<<8) | (cond<<12) | (field<<16)
@@ -93,6 +93,8 @@ fn xt_memory(kind:str, d:u32, x:u32, bytes:i32) -> u32 {
 pub fn encode(kind:str, d:u32, x:u32, y:u32, imm:i32, pc:u32) -> u32 {
     if d>15 || x>31 || (x>15 && kind!="bbci" && kind!="bbsi") || (kind!="extui" && y>15) { return ENCODE_ERROR }
     let n = imm.to_i64()
+    if kind=="srai" && y==0 && n==8 {return 0x210800 | (d<<12) | (x<<4)}
+    if kind=="neg" && y==0 && n==0 {return 0x600000 | (d<<12) | (x<<4)}
     if kind=="extui" {
         if n<1 || n>16 { return ENCODE_ERROR }
         return xt_extract(d,x,y,n.to_u32())
@@ -140,6 +142,12 @@ pub fn encode(kind:str, d:u32, x:u32, y:u32, imm:i32, pc:u32) -> u32 {
         let bits = ((n+128)%128).to_u32()
         return 12 | (d<<8) | ((bits & 15)<<12) | (bits & 0x70)
     }
+    if kind=="addmi" {
+        if n%256!=0 {return ENCODE_ERROR}
+        let field=xt_field(n/256,8)
+        if field==ENCODE_ERROR {return ENCODE_ERROR}
+        return 0xd002 | (d<<4) | (x<<8) | (field<<16)
+    }
     if kind=="addi" {
         let field = xt_field(n,8)
         if field==ENCODE_ERROR { return ENCODE_ERROR }
@@ -178,6 +186,8 @@ test "Xtensa integer and density formats" {
     assert encode("s32i.n",2,3,0,12,0)==0x3329
     assert encode("l16ui",2,3,0,12,0)==0x061322
     assert encode("srli",2,3,0,31,0)==0x052f30
+    assert encode("srai",13,5,0,8,0)==0x21d850
+    assert encode("neg",13,13,0,0,0)==0x60d0d0
     assert encode("srli",2,3,0,16,0)==encode("extui",2,3,16,16,0)
 }
 

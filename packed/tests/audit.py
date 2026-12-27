@@ -18,16 +18,16 @@ def audit(c,path,w):
     exec(compile(source,'loader_gnu','exec'),module)
     (w/'candidate.elf').write_bytes(c.elf)
     syms=(path/'load.map').read_bytes()
-    starts=[c.entry-I,c.unpack-LOW]
+    starts=[c.entry-I]
     emitted=module['trace'](w,path,root/'packed/loader-xt',c.elf,syms)
     decoded=module['decode'](w,PREFIX+'objdump',c.loader,starts,emitted)
     assert emitted.keys()==decoded.keys()
     sync=['memw','dsync','isync','call8']
     for pc,(width,k,args) in decoded.items():
-        if k=='call8':assert args in map(gnu.ref,[starts[1],target])
+        if k=='call8':assert args==gnu.ref(target)
         if k.startswith('b') or k=='j':assert int(args.split('.L')[-1],16) in decoded
         if k=='l32r':assert 0<=int(args.split('.L')[-1],16)<starts[0]
-    assert [args for _,k,args in decoded.values() if k=='call8']==[gnu.ref(starts[1]),gnu.ref(target)]
+    assert [args for _,k,args in decoded.values() if k=='call8']==[gnu.ref(target)]
     call=next(pc for pc,(_,k,a) in decoded.items() if k=='call8' and a==gnu.ref(target))
     assert [decoded[pc][1] for pc in range(call-9,call+1,3)]==sync
     def assemble(name,ops):

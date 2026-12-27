@@ -3,9 +3,9 @@
     {
       "injected_read_fault": "none",
       "accepted": true,
-      "instructions": 3267162,
-      "row_reads": 15568,
-      "input_bytes": 4559,
+      "instructions": 3333689,
+      "row_reads": 14542,
+      "input_bytes": 4496,
       "stage_bytes": 7784,
       "inverse_writes": 1386,
       "checksum_reads": 7784,
@@ -15,9 +15,9 @@
     {
       "injected_read_fault": "checksum",
       "accepted": false,
-      "instructions": 3247700,
-      "row_reads": 15568,
-      "input_bytes": 4559,
+      "instructions": 3314225,
+      "row_reads": 14542,
+      "input_bytes": 4496,
       "stage_bytes": 7784,
       "inverse_writes": 1386,
       "checksum_reads": 7784,
@@ -27,9 +27,9 @@
     {
       "injected_read_fault": "readback",
       "accepted": false,
-      "instructions": 3247709,
-      "row_reads": 15568,
-      "input_bytes": 4559,
+      "instructions": 3314233,
+      "row_reads": 14542,
+      "input_bytes": 4496,
       "stage_bytes": 7784,
       "inverse_writes": 1386,
       "checksum_reads": 7784,
@@ -37,6 +37,14 @@
       "readback_bytes": 4
     }
   ],
+  "early_faults": {
+    "invalid_limits": 12,
+    "exhaustion": 1,
+    "guard_visits_per_test": 3,
+    "alias_bytes": 0
+  },
+  "counter_events_per_replay": 464947,
+  "unchanged_writes_skipped": 397,
   "all_accesses_checked": true,
-  "decoded_sha256": "4b14a94c284e4fd3e1b06615773213753e770626732192a33f96b223fcb4c44a"
+  "decoded_sha256": "14cde22c036b0562bdc3160786b9949deb171a2aeda27ad194043962d9413027"
 }

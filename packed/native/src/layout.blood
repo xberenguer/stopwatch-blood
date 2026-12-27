@@ -532,10 +532,59 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
         91417484u64, 91466646u64, 91515804u64, 91564962u64, 91597734u64, 91646892u64, 96071144u64,
         96120270u64, 96169428u64, 96202200u64, 96251358u64, 96300516u64, 112162176u64, 112211322u64
     ] {scheduled[item>>14]=(item&16383).to_u32()}
+    // Complete memory fence and access pairs move as units.
+    // Apply the final register decisions after both schedules.
+    let sequence=zeros(6940)
+    let assignment=zeros(6940*4)
+    let assignments=0u32
+    for shift in [
+        15091518u64, 15140658u64, 15189816u64, 16500724u64, 16533470u64, 16582628u64, 16631786u64,
+        16664558u64, 17746052u64, 17795190u64, 17844348u64, 17877130u64, 17926288u64, 17959040u64,
+        20826610u64, 20859374u64, 26938590u64, 26987736u64, 27643188u64, 27692334u64, 37851661u64,
+        39506650u64, 39555808u64, 39604966u64, 39654102u64, 41604248u64, 41653206u64, 41685978u64,
+        41735136u64, 41767908u64, 41817066u64, 41849838u64, 41898996u64, 41948154u64, 41980926u64,
+        42030084u64, 42079242u64, 42128400u64, 42177558u64, 42226716u64, 42259488u64, 42308646u64,
+        42357804u64, 42406962u64, 42456120u64, 42505278u64, 42554436u64, 42603594u64, 42652752u64,
+        42701910u64, 42751068u64, 42800226u64, 42849384u64, 42898542u64, 42931314u64, 42980472u64,
+        43029630u64, 43078788u64, 43111560u64, 43160734u64, 43209870u64, 43259028u64, 43291813u64,
+        43603153u64, 43652310u64, 43701468u64, 43750626u64, 43799784u64, 43848942u64, 43898058u64,
+        45471174u64, 45520302u64, 45569460u64, 45602232u64, 45635004u64, 45684162u64, 64511688u64,
+        64560834u64, 66428845u64, 71344660u64, 71377412u64, 71426570u64, 71475728u64, 74359669u64,
+        84732012u64, 84781158u64, 90057460u64, 90090224u64, 90155776u64, 90204934u64, 90237706u64,
+        90270478u64, 90319636u64, 90352408u64, 90385148u64, 91007854u64, 91040612u64, 91073384u64,
+        91253640u64, 91286412u64, 91319170u64, 91368342u64, 91417500u64, 91466658u64, 91515792u64,
+        91564984u64, 91614120u64, 91646892u64, 91696050u64, 92236806u64, 92285946u64, 92335104u64,
+        97529478u64, 97562240u64, 99004216u64, 99036988u64, 99069748u64, 104346052u64, 104395200u64,
+        112047474u64, 112080236u64, 112162176u64, 112211322u64
+    ] {sequence[shift>>14]=(shift&16383).to_u32()}
+    for reg in [
+        726197u64, 728245u64, 926772u64, 932916u64, 973908u64, 976965u64, 980293u64, 980564u64, 980737u64,
+        1001546u64, 1004618u64, 1011786u64, 1024084u64, 1041575u64, 1051303u64, 1290294u64, 1293622u64,
+        1341487u64, 1343791u64, 1346863u64, 1351983u64, 1355055u64, 1360175u64, 1363247u64, 1507545u64,
+        1518815u64, 1519321u64, 1521913u64, 1528313u64, 1528543u64, 1528577u64, 1613986u64, 1616938u64,
+        1618986u64, 1619362u64, 1627178u64, 1630250u64, 2177099u64, 2179659u64, 2303043u64, 2309699u64,
+        2309889u64, 2510593u64, 2534617u64, 2536921u64, 2608285u64, 2610589u64, 2615513u64, 2621657u64,
+        2681085u64, 2683645u64, 2751705u64, 2752257u64, 2755289u64, 2782386u64, 2788786u64, 2799833u64,
+        2802137u64, 3024980u64, 3031124u64, 3260534u64, 3348598u64, 3417140u64, 3423284u64, 3551268u64,
+        3554370u64, 3557668u64, 3557954u64, 3558145u64, 3822644u64, 3828788u64, 3839028u64, 3845172u64,
+        3939363u64, 3941411u64, 3941667u64, 3941923u64, 3946531u64, 3965087u64, 3968035u64, 3971107u64,
+        3971363u64, 3974179u64, 3974435u64, 3976483u64, 3979679u64, 3985602u64, 3987906u64, 3996831u64,
+        4037684u64, 4041012u64, 4045859u64, 4048931u64, 4049187u64, 4051235u64, 4072552u64, 4086120u64,
+        4091087u64, 4101583u64, 4126969u64, 4130553u64, 4138236u64, 4141820u64, 4145401u64, 4148985u64,
+        4159545u64, 4163023u64, 4163129u64, 4205620u64, 4208180u64, 4213827u64, 4219971u64, 4223028u64,
+        4226100u64, 4226356u64, 4229172u64, 4232244u64, 4232756u64, 4235331u64, 4238644u64, 4622388u64,
+        4624451u64, 4627523u64, 4627779u64, 4629571u64, 4632884u64, 4958453u64, 4962037u64, 5699738u64,
+        5702810u64, 5704856u64, 5709976u64, 5719240u64, 5722568u64, 5745821u64, 5748893u64, 5780225u64,
+        5786873u64, 5790457u64, 5876907u64, 5880491u64, 6485027u64, 6488355u64, 6793251u64, 6799410u64,
+        6799651u64, 6801458u64, 6807843u64
+    ] {assignment[reg>>8]=(reg&255).to_u32()}
     let consumed=zeros(6940)
     let issued=0u32
     while output.len()<6940 {
-        let at_pc=output.len()
+        let final_pc=output.len()
+        let step=sequence[final_pc]
+        let at_pc=if step==0 {final_pc} else {(step>>1).to_u64()}
+        if at_pc>=6940 {return false}
         let item=scheduled[at_pc]
         let pos=if item==0 {at_pc} else {(item>>1).to_u64()}
         if pos>=6940 {return false}
@@ -588,7 +637,8 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
                 target=new_word[(target/4).to_u64()].to_i32()
             } else if moved[target.to_u64()]!=0 {target=moved[target.to_u64()].to_i32()}
             if item!=0 && k!="l32r" {return false}
-            v=target-at_pc.to_i32()
+            if step!=0 && k!="l32r" {return false}
+            v=target-final_pc.to_i32()
         }
         let key=pos*4
         if key+3>=register_plan.len() {return false}
@@ -616,7 +666,33 @@ fn output_code(img:Image,mut output:std.bytes.Bytes,mut symbols:std.bytes.Bytes,
             x=y
             y=temp
         }
+        if (step&1)!=0 {
+            if !(k=="add.n" || k=="and" || k=="or" || k=="xor" || k=="minu" || k=="maxu" || k=="mull") {return false}
+            let temp=x
+            x=y
+            y=temp
+        }
+        let index2=final_pc*4
+        if index2+3>=assignment.len() {return false}
+        let next_od=assignment[index2]
+        let next_ox=assignment[index2+1]
+        let next_oy=assignment[index2+2]
+        if next_od!=0 {if d!=next_od>>4 {return false};d=next_od&15;assignments+=1}
+        if next_ox!=0 {if x!=next_ox>>4 {return false};x=next_ox&15;assignments+=1}
+        if next_oy!=0 {if y!=next_oy>>4 {return false};y=next_oy&15;assignments+=1}
+        if assignment[index2+3]==1 {
+            if k=="beq" || k=="bne" || k=="bnone" || k=="bany" {
+                let a=d
+                d=x
+                x=a
+            } else if k=="add.n" || k=="and" || k=="or" || k=="xor" || k=="minu" || k=="maxu" || k=="mull" {
+                let a=x
+                x=y
+                y=a
+            } else {return false}
+            assignments+=1
+        }
         if !append_op(mut output,k,d,x,y,v) {return false}
     }
-    issued==2477 && output.len()==6940 && matched==429
+    issued==2477 && output.len()==6940 && matched==429 && assignments==148
 }

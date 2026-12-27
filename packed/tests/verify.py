@@ -9,7 +9,7 @@ root=Path.cwd()
 import validate as v, gnu
 I,D=v.I,v.D
 LOW=I-0x6f0000
-WORK=0x3fc9b998
+WORK=0x3fc9a754
 STAGE=0x3fcac198
 END=0x3fcb0000
 PREFIX=os.environ['XTENSA_PREFIX']
@@ -54,10 +54,34 @@ def memory(c):
     buf[D-LOW:D-LOW+len(c.data)]=c.data
     return buf
 
+# The probe and behavior guests need a result from a non-returning
+# image. Provide return points in a separate read-only instruction
+# view after the final barriers and at the failure loop. The tested
+# image remains intact in the physical window. The boot guest uses
+# the actual terminal instructions, including CALL8.
+RX=0x10004000
+def returning(c,gate,stop):
+    pc,base,code=gate
+    assert c.entry-I==24 and len(c.loader)==516 and base+len(code)<RX-8
+    view=bytearray(c.loader)
+    assert view[24:30]==bytes.fromhex('36410021f9ff')
+    assert view[500:]==bytes.fromhex('c02000302000002000e54d0606ffff00')
+    assert view[39:42]==bytes.fromhex('3792fc')
+    # Isolate the injected limit in its own word. Redirect only the
+    # taken edge of the early fail loop to MOVI.N a2,0 and RETW.N.
+    if stop!=c.stop:view[28]-=1
+    view[41]=(-8-39-4)&255
+    assert view[30:41]==c.loader[30:41] and view[42:509]==c.loader[42:509]
+    # The normal terminal path returns one, late failures return zero.
+    view[509:]=bytes.fromhex('c600000c021df00c121df0')
+    assert len(view)==520
+    head=code.ljust(RX-base-8,b'\0')+bytes.fromhex('0c021df0')
+    return (pc,base,head+U.pack((stop-10)&0xffffffff)+view)
+
 def probe(w,c):
     gate=stub(w,f""".text
 .align 4
-fn: .word {c.unpack}
+fn: .word {RX+c.entry-I}
 stop: .word {c.stop}
 address: .word {LOW}
 length: .word {END-LOW}
@@ -78,17 +102,18 @@ _start:
  ill
 """)
     initial=memory(c)
-    tests=[(None,c.stop)]+[(None,stop) for stop in (0,c.src,c.src+1,c.src+3,c.src+4,
+    tests=[(None,c.stop)]+[(None,stop) for stop in (0,9,10,11,c.src,c.src+1,c.src+3,c.src+4,
                             (c.src+c.stop)//2,c.stop-1,c.stop+1,0xffffffff)]
     tests+=[((j,1<<k),c.stop) for j in (c.src,c.src+3,(c.src+c.stop)//2,c.stop-1) for k in range(8)]
     tests+=[((j,0x81),c.stop) for j in range(c.src,c.stop,173)]
-    tests+=[((D+j,0xff),c.stop) for j in (0,1,16,17,32,33,48,49,64,80,72,73,30,31,46,47,62,63)]
+    tests.append(((c.stop-3,0x81),c.stop))
+    tests+=[((D+j,0xff),c.stop) for j in (0,1,16,17,32,33,48,49,64,80,72,73,30,31,46,47,62,63,88,89,90,91,92,93)]
     for n,(change,stop) in enumerate(tests):
         raw=initial.copy()
         if change:raw[change[0]-LOW]^=change[1]
         code=bytearray(gate[2])
         U.pack_into(code,0x10000000-gate[1]+4,stop)
-        cmd=guest(w,LOW,raw,gate[0],(*gate[:2],code))
+        cmd=guest(w,LOW,raw,gate[0],returning(c,(*gate[:2],code),stop))
         r=sp.run(cmd,cwd=w,stdout=sp.PIPE,stderr=sp.PIPE,timeout=5)
         ok=n==0
         assert r.returncode==int(ok) and len(r.stdout)==len(raw),(n,stop,r.returncode,len(r.stdout),r.stderr,r.stdout[:80])
@@ -103,7 +128,7 @@ _start:
         for addr,size in ((WORK,c.scratch),(STAGE,len(c.decoded))):
             raw[addr-LOW:addr-LOW+size]=r.stdout[addr-LOW:addr-LOW+size]
         assert raw==r.stdout,(n,next(i for i,t in enumerate(zip(raw,r.stdout)) if t[0]!=t[1]))
-    return dict(positive=1,negative=len(tests)-1,range_checks=9,checked_physical_bytes=len(initial),
+    return dict(positive=1,negative=len(tests)-1,range_checks=12,checked_physical_bytes=len(initial),
                 staged_and_copied_sha256=v.sha(c.decoded),unchanged_destination_on_failure=True)
 
 def boot(w,c):
@@ -159,7 +184,7 @@ done:
     trace=(w/'boot.trace').read_text()
     assert proc.returncode==73,(proc.returncode,proc.stderr,trace[-1000:])
     seen=[int(x,16) for x in re.findall(r'^0x([a-fA-F0-9]+):',trace,re.M)]
-    addresses=[c.entry-I+rx,c.unpack-LOW+rx,rx+offset+c.pool,rx+offset+start,rx+offset+stop]
+    addresses=[c.entry-I+rx,rx+30,rx+offset+c.pool,rx+offset+start,rx+offset+stop]
     assert [seen.index(pc) for pc in addresses]==sorted(seen.index(pc) for pc in addresses)
     assert all(k in trace for k in ('memw','dsync','isync'))
     return dict(guest_pcs=[hex(a) for a in addresses],sync=['memw','dsync','isync'],
@@ -174,28 +199,28 @@ def read_inputs(app,path):
     c.entry,c.data,c.loader=v.image_parts(c.image)
     assert c.elf==v.canonical_elf(c.entry,c.data,c.loader)
     syms=readmap(path/'load.map')
-    assert list(syms)==['blood_entry','release__unpack'] and syms['blood_entry']==c.entry
-    c.unpack=syms['release__unpack']-I+LOW
+    assert list(syms)==['blood_entry'] and syms['blood_entry']==c.entry==I+24
     c.names=readmap(Path(str(app)+'.map'))
     c.orig=app.read_bytes()
     ep,c.ram,c.code=v.image_parts(c.orig)
     assert ep==c.names['blood_entry'] and c.ram[:824]==(root/'base/source/standard/masks.bin').read_bytes()
     assert v.canonical_elf(ep,c.ram,c.code)==Path(str(app)+'.elf').read_bytes()
     c.pool=ep-I
-    c.src=D+88
-    c.table=c.data[:88]
+    c.src=D+94
+    c.table=c.data[:94]
     c.dest=D-len(c.code)
-    c.scratch=67584
+    c.scratch=72260
     c.decoded=c.code+c.ram
     consts=dict((k,int(val,0)) for k,val in re.findall(r'priv const (\w+):u32 = (\w+)',(path/'source/firmware/release/src/main.blood').read_text()))
     c.stop=consts['STOP']
-    assert len(c.table)==88 and D==consts['SRC'] and c.dest==consts['ALIAS'] and c.pool==consts['POOL'] and consts['SIZE']==len(c.decoded)
+    assert U.unpack_from(c.loader)[0]+10==c.stop
+    assert len(c.table)==94 and D==consts['SRC'] and c.dest==consts['ALIAS'] and c.pool==consts['POOL'] and consts['SIZE']==len(c.decoded)
     assert LOW+len(c.loader)<=c.dest and len(c.loader)<=4096 and c.dest+len(c.code)<=D
     assert c.src+4<=c.stop<=D+len(c.data)<=WORK and 0<=len(c.data)-(c.stop-D)<4
     assert WORK==consts["WORK"] and STAGE==consts["TEMP"]
     assert WORK+c.scratch<=STAGE and len(c.decoded)<=14912 and STAGE+len(c.decoded)<=END
     assert consts["CODE"]==len(c.code) and not any(c.data[c.stop-D:])
-    assert D+len(c.data)<=0x3fc9b800<=WORK and WORK+c.scratch==STAGE
+    assert D+len(c.data)<=0x3fc9a5bc<=WORK and WORK+c.scratch==STAGE
     assert 0x3fcac000<=STAGE and STAGE+len(c.decoded)==0x3fcae000<0x3fcac000+14912<=END
     assert 0<len(c.decoded)<=8192 and len(c.decoded)%4==0
     c.stream=c.data[c.src-D:c.stop-D]
@@ -217,7 +242,7 @@ def behavior(w,c):
         target=U.unpack_from(buf,24)[0]
         gate=stub(tmp,f""".text
 .align 4
-fn: .word {c.unpack}
+fn: .word {RX+c.entry-I}
 stop: .word {c.stop}
 adapter: .word {target}
 .global _start
@@ -234,6 +259,7 @@ _start:
 failed:
  ill
 """)
+        gate=returning(c,gate,c.stop)
         U.pack_into(buf,24,gate[0])
         segment(buf,gate[1],gate[2],5)
         segment(buf,LOW,memory(c),7)
@@ -298,7 +324,11 @@ def roundtrip(c):
             normalized[pc:pc+3]=((target//4)*64+37).to_bytes(3,'little')
         else:
             normalized[pc+1:pc+3]=(target//4).to_bytes(2,'little')
-    stream=model.pack(normalized+data,c.pool,len(c.code),c.table)
+    # Ground every combined marker in actual GNU instruction starts.
+    sites=[i for i,(_,k,t) in ops.items() if k=='memw']
+    assert len(sites)==171
+    assert Counter(ops[i+3][1] for i in sites)==dict(zip(('l32i.n','s32i.n','l32i','s32i'),(43,81,20,27)))
+    stream=model.pack(normalized+data,c.pool,len(c.code),c.table,sites)
     assert stream==c.stream
     out=model.unpack(c.stream,len(c.decoded),c.pool,len(c.code),c.table)
     data=out[len(c.code):]
@@ -309,7 +339,7 @@ def roundtrip(c):
 
 def audit_image(c):
     check=[]
-    for i in [32,119,120,0,4,8,24,28,32,32+len(c.data),40+len(c.data),len(c.image)-34,len(c.image)-33,len(c.image)-1]:
+    for i in [32,119,120,125,126,0,4,8,24,28,32,32+len(c.data),40+len(c.data),len(c.image)-34,len(c.image)-33,len(c.image)-1]:
         b=bytearray(c.image)
         b[i]^=1
         check.append(b)

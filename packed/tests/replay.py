@@ -1,5 +1,5 @@
 """Interpret the emitted loader on the host and bound every memory access.
-A dedicated memory adapter isolates the loader. Execution stops at its return.
+The loader uses a separate memory adapter. The interpreter stops at the watch call.
 """
 from verify import *
 import inspect,model
@@ -8,6 +8,40 @@ app,d,sim=map(Path,sys.argv[1:])
 c=read_inputs(app,d)
 sys.path.insert(0,str(sim.resolve()))
 import peripheral as cpu
+# Extend the CPU model for the loader arithmetic and branch instructions.
+import textwrap
+method=textwrap.dedent(inspect.getsource(cpu.CPU.run))
+# Stop at the watch call or after observing either rejection loop.
+step='        pc,k,d,x,y,z=self.p.ops[pc]'
+assert method.count(step)==1
+method=method.replace(step,step+'''
+        if k in ('dsync','isync'):continue
+        if self.fail=='short' and pc==30:
+            assert k=='l32r' and d==2 and x==0
+            r[2]=self.injected
+            continue
+        if self.fail=='empty' and pc==161:
+            assert k=='bgeu' and d==12 and x==2 and y==39
+            assert r[2]==self.injected and 0<=r[3]<94
+            r[12]=self.injected
+        if pc==42 and r[2]!=r[3]:
+            assert k=='bne' and d==2 and x==3 and y==39
+            assert self.fail in ('short','empty')
+            self.visits+=1
+            if self.visits==3:return [0]
+        if k=='call8':
+            assert pc==512 and r[1]==STACK-32 and d==0x66dc
+            return [1]
+        if k=='j' and pc==515:
+            assert d==512
+            return [0]''')
+shift="elif k=='srli':v=a>>y"
+assert method.count(shift)==1
+method=method.replace(shift,shift+"\n        elif k=='srai':v=((a^0x80000000)-0x80000000)>>y\n        elif k=='neg':v=-a")
+needle="elif cmp=='bnone':cond=not(l&h)"
+assert method.count(needle)==1
+exec(compile(method.replace(needle,needle+"\n            elif cmp=='bnall':cond=(l&h)!=h"),'loader_cpu','exec'),cpu.__dict__)
+cpu.CPU.run=cpu.run
 cpu.ensure=v.ensure
 cpu.I=I
 src=inspect.getsource(gnu)
@@ -17,18 +51,41 @@ mod={'__name__':'loader'}
 exec(compile(src.replace(tag,f'(0 <= target < len(code) or (op=="call8" and target=={c.dest-LOW+c.pool}))'),'loader','exec'),mod)
 cpu.decode=mod['decode']
 p=cpu.Program(d/'load.elf',d/'load.map')
-entry=p.names['release__unpack']
+entry=p.names['blood_entry']
 assert p.code==c.loader and p.ram==c.data
-assert p.ops[entry][1:4]==('entry',1,48)
-assert all(row[1]!='call8' for pos,row in p.ops.items() if pos>=entry)
+assert p.ops[entry][1:4]==('entry',1,32)
+assert [k for k,v0 in p.ops.items() if v0[1]=='call8']==[509]
+assert p.ops[509][2]==c.dest-LOW+c.pool and p.ops[512][1:3]==('j',512)
+assert [p.ops[pc][1] for pc in (500,503,506)]==['memw','dsync','isync']
 # Collect the independent model's complete sequence of selected rows.
 rows=[]
 src=inspect.getsource(model.unpack)
 assert src.count('   key=history')==1
-g={'rows':rows}
+# The host uses the original counter order. Remap every active byte
+# into the reversed physical banks, preserving the logical operation.
+events=[]
+saturated=[]
+def event(j,k,z,u,one,other,bit):
+ p=WORK+j+256
+ q=WORK+k-512
+ assert WORK<=q<q+1<p<p+1<STAGE
+ x=(z,one)[bit]
+ y=(u,other)[bit]
+ events.extend([(q,u,False),(q+1,other,False),(p,z,False),(p+1,one,False),
+                (p+bit,x,False)])
+ if x<255:events.append((p+bit,x+1,True))
+ else:saturated.append(p+bit)
+ events.append((q+bit,y,False))
+ if y<255:events.append((q+bit,y+1,True))
+ else:saturated.append(q+bit)
+mark='    bit=int(code>=cut)'
+assert src.count(mark)==1
+src=src.replace(mark, mark+'\n    event(j,k,hist[j],hist[k],hist[j+1],hist[k+1],bit)')
+g={'rows':rows,'event':event}
 exec(src.replace('   key=history','   rows.append(row)\n   key=history'),g)
 buf=g['unpack'](c.stream,len(c.decoded),c.pool,len(c.code),c.table)
-assert len(rows)==2*len(c.decoded) and rows[2*c.pool]==15
+assert len(rows)==2*(len(c.decoded)-171*3) and rows[2*c.pool]==15
+assert len(events)+len(saturated)==(len(c.decoded)-171*3)*8*8
 before=bytes(buf)
 for _ in range(3):
  for i in range(len(c.code)+204,len(c.code)+666):
@@ -38,6 +95,7 @@ class Checked(cpu.CPU):
  def __init__(self,fail):
   super().__init__(p,{},0)
   self.fail=fail
+  self.ev=0
   self.budget=6000000
   self.phys=memory(c)
   self.spills={}
@@ -55,6 +113,8 @@ class Checked(cpu.CPU):
    self.consumed+=1
   elif WORK<=a<STAGE:
    assert n==1 and self.clear==c.scratch
+   assert events[self.ev]==(a,self.phys[a-LOW],False)
+   self.ev+=1
   elif STAGE<=a<STAGE+len(buf):
    if n==4:
     assert a==STAGE+self.copy and self.check==len(buf)
@@ -82,7 +142,10 @@ class Checked(cpu.CPU):
    if n==4:
     assert a==WORK+self.clear and x==0
     self.clear+=4
-   else:assert n==1 and self.clear==c.scratch
+   else:
+    assert n==1 and self.clear==c.scratch
+    assert events[self.ev]==(a,x,True)
+    self.ev+=1
   elif STAGE<=a<STAGE+len(buf):
    assert n==1
    if self.stage<len(buf):
@@ -98,13 +161,30 @@ class Checked(cpu.CPU):
   assert LOW<=a and a+n<=END
   if n==1:self.phys[a-LOW]=x
   else:U.pack_into(self.phys,a-LOW,x)
+# Exercise the production branch, with no observation adapter in the binary.
+# Perturb a single register before its comparison, then require three
+# consecutive visits to the same rejecting branch. No alias stores allowed.
+invalid=(0,9,10,11,c.src,c.src+1,c.src+3,c.src+4,(c.src+c.stop)//2,c.stop-1,c.stop+1,0xffffffff)
+for end in (*invalid,c.stop):
+ vm=Checked('empty' if end==c.stop else 'short')
+ vm.injected=(end-10)&0xffffffff
+ vm.visits=0
+ assert vm.run(entry,[])==[0] and vm.visits==3
+ assert not vm.spills and vm.copy==vm.readback==vm.stage==vm.consumed==vm.ev==0
+ assert (vm.clear,vm.row)==((c.scratch,1) if end==c.stop else (0,0))
+ assert vm.phys[:WORK-LOW]==memory(c)[:WORK-LOW]
+ assert vm.phys[STAGE-LOW:]==memory(c)[STAGE-LOW:]
+assert all(row!=c.stop-10 for row in range(len(c.table)))
+early=dict(invalid_limits=len(invalid),exhaustion=1,guard_visits_per_test=3,alias_bytes=0)
 results=[]
 for fault in ('none','checksum','readback'):
  vm=Checked(fault)
- result=vm.run(entry,[c.stop])[0]
+ result=vm.run(entry,[])[0]
+ assert not vm.spills
  assert result==int(fault=='none')
+ assert vm.ev==len(events)
  assert vm.row==len(rows) and vm.consumed==len(c.stream)
- assert vm.clear==67584 and vm.stage==vm.check==len(buf) and vm.inverse==3*462
+ assert vm.clear==72260 and vm.stage==vm.check==len(buf) and vm.inverse==3*462
  assert vm.phys[STAGE-LOW:STAGE-LOW+len(buf)]==c.decoded
  assert vm.copy==vm.readback==dict(none=len(buf),checksum=0,readback=4)[fault]
  dest=c.dest-LOW
@@ -113,4 +193,4 @@ for fault in ('none','checksum','readback'):
  results.append(dict(injected_read_fault=fault,accepted=bool(result),instructions=6000000-vm.budget,
   row_reads=vm.row,input_bytes=vm.consumed,stage_bytes=vm.stage,inverse_writes=vm.inverse,
   checksum_reads=vm.check,alias_bytes=vm.copy,readback_bytes=vm.readback))
-print(json.dumps(dict(replays=results,all_accesses_checked=True,decoded_sha256=v.sha(buf)),indent=2))
+print(json.dumps(dict(replays=results,early_faults=early,counter_events_per_replay=len(events),unchanged_writes_skipped=len(saturated),all_accesses_checked=True,decoded_sha256=v.sha(buf)),indent=2))

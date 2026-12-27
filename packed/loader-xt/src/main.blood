@@ -31,7 +31,7 @@ fn compile_watch(root:str,masks:str,out:str,mapfile:str)->bool needs {std.sys.Fs
     let entry=0u32
     if img.next>4096 || !output_code(img,resume,mut code,mut syms,mut entry) {return false}
     let elf=std.bytes.Bytes.new()
-    std.sys.Stdio.eprintln("${img.bodies.len()} functions, ${dram.len()} data bytes, ${code.len()} IRAM bytes, ${img.pool.len()} literal words, entry $entry")
+    std.sys.Stdio.eprintln("${img.bodies.len()} functions, ${dram.len()} data bytes, ${code.len()} IRAM bytes, ${(entry-0x40380000)/4} literal words, entry $entry")
     if !write_elf(dram,code,entry,mut elf) {return false}
     std.sys.Fs.write_atomic(out,elf)?
     std.sys.Fs.write_atomic(mapfile,syms)?
