@@ -2,7 +2,7 @@
 
 A two-button stopwatch for the round Waveshare ESP32-S3-Touch-AMOLED-1.75C. **100% of the stopwatch firmware source is written in Blood.** The entire bootable image fits in **11,424 bytes**.
 
-[Controls](#controls) · [Blood vs Rust](#blood-vs-rust) · [Inside the watch](#inside-the-watch) · [Firmware explorer](#firmware-explorer) · [Raw hex](#raw-hex) · [Toolchain](#toolchain) · [Verification](#verification) · [Build](#build)
+[Controls](#controls) · [Blood vs Rust](#blood-vs-rust) · [Inside the watch](#inside-the-watch) · [Firmware explorer](#firmware-explorer) · [Raw hex](#raw-hex) · [Toolchain](#toolchain) · [Reproduce](#reproduce-the-results) · [Verification](#verification) · [Build](#build)
 
 ![The Blood renderer animates a recorded lap, a timer with hours and a simulated battery reading on three round charcoal-backed displays](docs/states.gif)
 
@@ -9023,7 +9023,7 @@ Bytes 4–7 read `F8 01 38 40`. That gives the entry address `0x403801F8`. After
 <details>
 <summary><strong>How the source mapping was verified</strong></summary>
 
-A tracing build carried the parser’s line numbers through optimization, register allocation, instruction selection and layout. The resulting ELF, function addresses and ESP image matched the release byte for byte. The independent Xtensa disassembly was reassembled into the same 10,496 instruction-RAM bytes. Those bytes include 504 bytes of constants and 99 alignment bytes.
+A tracing build carried the parser’s line numbers through optimization, register allocation, instruction selection and layout. The resulting ELF, function addresses and ESP image matched the release byte for byte. The 10,496 instruction-RAM bytes include 504 bytes of constants. The independent GNU assembler reproduced the next 9,992 bytes, including 99 bytes of alignment.
 
 The map accounts for 3,840 instructions, 99 individual alignment bytes, 126 constant words and 558 other fields. Together the **4,623 records** cover the entire file with no gaps or overlaps.
 
@@ -9061,6 +9061,31 @@ For the button register, these lines separate `0x6000403C` into `0x60004000` and
 The [register allocator](native/src/alloc.blood) works backward to find which values have to survive each operation. The [instruction selector](native/src/select.blood) chooses Xtensa operations. The [layout pass](native/src/layout.blood) places functions and resolves branch and call targets. The [encoder](native/src/encode.blood) writes 1,627 two-byte instructions and 2,213 three-byte instructions. That adds up to 9,893 bytes of machine code.
 
 The [ELF writer](native/src/write_elf.blood) records two loadable segments. The [packager](package/src/main.blood) wraps them in the format the ESP32-S3 ROM expects. This toolchain targets the operations used by this watch. Adding unrelated Blood programs or drivers may require extending the compiler.
+
+## Reproduce the results
+
+From a fresh checkout, run the complete firmware check with one command.
+
+```sh
+./verify
+```
+
+Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, a host Rust compiler with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
+
+By default the script fetches a temporary copy of the original Rust repository and checks out its pinned inputs at `4c846ae`. For a fully offline run, pass `./verify --reference /path/to/stopwatch` with that checkout already present. Use `--out` to name a fresh results directory. Otherwise the script writes a verified build, symbol map, ELF, checksums and a JSON report under `build/`.
+
+<details>
+<summary><strong>What does a passing run establish?</strong></summary>
+
+1. The script checks the original inputs, builds the Blood tools and regenerates the 824-byte typeface. The rebuilt image, ELF and map must match their published SHA-256 values.
+2. It compares two copies of the image reconstructed from this page against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records.
+3. It runs the button, compiler, font and packager tests, then simulates programming and rollback over local sockets.
+4. A [traced build](trace/README.md) checks the source locations of 3,840 instructions in both listings and the viewer. The GNU assembler independently reproduces the instruction and alignment bytes.
+5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The test also reconstructs the display using only partial transfers.
+
+Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. The cross-tool prefix includes the trailing hyphen, for example `xtensa-esp32s3-elf-`. The C and assembly adapters in `testing/` run only in the emulator. They never enter the watch image. The checker exits on the first failed command.
+
+</details>
 
 ## Verification
 
@@ -9138,6 +9163,7 @@ set -euo pipefail
 : "${work:?Run the build first}"
 cp "$work/release.bin.elf" "$work/release.elf"
 export S3_TEST_DIR="$work"
+export ASSETS="${ASSETS:-$work/reference/assets}"
 for unit in font native package; do
   (cd "$unit" && "$BLOOD" --db "$work/db-$unit" test)
 done

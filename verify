@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Rebuild and test locally. Never opens a device.
+set -euo pipefail
+umask 077
+ref=${STOPWATCH_REFERENCE:-}
+report=
+while (( $# )); do
+  case "$1" in
+    --reference) ref=${2:?Pass the Rust checkout directory}; shift 2 ;;
+    --out) report=${2:?Pass a new output directory}; shift 2 ;;
+    --help|-h) echo 'Usage: ./verify [--reference ORIGINAL_RUST_CHECKOUT] [--out NEW_DIRECTORY]'; exit 0 ;;
+    *) printf 'Unknown option %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+if [[ -n $ref ]]; then ref=$(realpath -e "$ref"); fi
+if [[ -n $report ]]; then
+  report=$(realpath -m "$report")
+  if [[ -e $report || -L $report ]]; then echo 'Choose a new output directory.' >&2; exit 2; fi
+fi
+cd "$(dirname "$0")"
+root=$PWD
+export BLOOD_THREADS=1 BLOOD_JOBS=1 BLOOD_OBJ_CACHE=0 PYTHONDONTWRITEBYTECODE=1
+export PYTHONOPTIMIZE=0
+: "${BLOOD:=blood}"
+: "${RUSTC:=rustc}"
+: "${XTENSA_PREFIX:=xtensa-esp32s3-elf-}"
+export BLOOD RUSTC XTENSA_PREFIX
+for cmd in "$BLOOD" "$RUSTC" "${XTENSA_PREFIX}"{gcc,as,ld,objcopy} python3 node sha256sum cmp; do
+  command -v "$cmd" >/dev/null || { echo "Missing $cmd. See BUILD.md." >&2; exit 2; }
+done
+case $("$BLOOD" --version) in
+  'blood 0.0.22 '*) ;;
+  *) echo 'Use the pinned Blood 0.0.22 compiler.' >&2; exit 2 ;;
+esac
+work=$(mktemp -d -t watch-verify.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+export TMPDIR="$work" XDG_CACHE_HOME="$work/cache"
+if [[ -z $ref ]]; then
+  ref="$work/reference"
+  git clone --quiet --no-checkout https://github.com/xberenguer/stopwatch.git "$ref"
+  git -C "$ref" checkout 4c846ae567f5aa6c38b00ee2beea99830cd27c75 -- assets src bin tests previews
+fi
+(cd "$ref" && sha256sum -c "$root/testing/reference.sha256")
+sha256sum -c testing/release.sha256
+echo 'Rebuilding from the Blood packages and original font metrics'
+(cd driver && "$BLOOD" --db "$work/db" build --release --opt z -o "$work/wbuild")
+"$work/wbuild" "$root" "$ref/assets" "$work/release.bin"
+rm -rf -- "$work/db"
+(cd "$work" && sha256sum -c "$root/testing/build.sha256")
+python3 -B testing/bytes.py "$work/release.bin" "$ref"
+node testing/viewer.cjs
+cp "$work/release.bin.elf" "$work/release.elf"
+export S3_TEST_DIR="$work"
+export ASSETS="$ref/assets"
+cp -R source/firmware/controls "$work/watch"
+cp examples/buttons.blood "$work/watch/src/"
+for unit in "$work/watch" font native package; do
+  (cd "$unit" && "$BLOOD" --db "$work/db" test)
+  rm -rf -- "$work/db"
+done
+mkdir -p "$work/sim/src"
+cp flash/tests/package.blood "$work/sim/"
+cp flash/tests/main.blood flash/src/{image,sha256,check,program}.blood "$work/sim/src/"
+cp flash/tests/rollback.bin "$work/sim/release.bin"
+cp "$work/release.bin" "$work/sim/native.bin"
+(cd "$work/sim" && "$BLOOD" --db "$work/db" build --release --opt z -o "$work/check")
+S3_TEST_DIR="$work/sim" "$work/check"
+rm -rf -- "$work/db"
+python3 -B trace/check.py "$work/release.bin.elf" "$work/release.bin.map" --gnu-prefix "$XTENSA_PREFIX"
+python3 -B testing/check.py "$work/release.bin.elf" --map "$work/release.bin.map" \
+  --reference "$ref" --out "$work/blood-cpu.json"
+outputs=(release.bin release.bin.elf release.bin.map blood-cpu.json)
+if [[ -z $report ]]; then
+  mkdir -p build
+  report=$(mktemp -d "$root/build/verified.XXXXXXXX")
+else
+  mkdir -p "$(dirname "$report")"
+  mkdir "$report"
+fi
+for file in "${outputs[@]}"; do cp "$work/$file" "$report/"; done
+(cd "$report" && sha256sum "${outputs[@]}" > SHA256SUMS)
+printf 'All checks passed. Verified artifacts and JSON report are in %s\n' "$report"

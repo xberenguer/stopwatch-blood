@@ -2,6 +2,31 @@
 
 Use ARM64 Linux with [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and its host build tools. These commands use Bash, a writable executable temporary directory and a local checkout of this repository. They do not open a USB port.
 
+## Reproduce the results
+
+From a fresh checkout, run the complete firmware check with one command.
+
+```sh
+./verify
+```
+
+Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, a host Rust compiler with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
+
+By default the script fetches a temporary copy of the original Rust repository and checks out its pinned inputs at `4c846ae`. For a fully offline run, pass `./verify --reference /path/to/stopwatch` with that checkout already present. Use `--out` to name a fresh results directory. Otherwise the script writes a verified build, symbol map, ELF, checksums and a JSON report under `build/`.
+
+<details>
+<summary><strong>What does a passing run establish?</strong></summary>
+
+1. The script checks the original inputs, builds the Blood tools and regenerates the 824-byte typeface. The rebuilt image, ELF and map must match their published SHA-256 values.
+2. It compares two copies of the image reconstructed from the README against the new build. It checks the [standalone viewer](docs/firmware-explorer.html) in a simulated document, including all 4,623 records.
+3. It runs the button, compiler, font and packager tests, then simulates programming and rollback over local sockets.
+4. A [traced build](trace/README.md) checks the source locations of 3,840 instructions in both listings and the viewer. The GNU assembler independently reproduces the instruction and alignment bytes.
+5. The [CPU harness](testing/README.md) executes four routines from the ELF under QEMU. A freshly compiled copy of the original Rust controls supplies the button reference. The rounded Blood face supplies the reference frame hashes. The test also reconstructs the display using only partial transfers.
+
+Set `BLOOD`, `RUSTC`, `XTENSA_PREFIX` and `QEMU_XTENSA` for tools outside PATH. The cross-tool prefix includes the trailing hyphen, for example `xtensa-esp32s3-elf-`. The C and assembly adapters in `testing/` run only in the emulator. They never enter the watch image. The checker exits on the first failed command.
+
+</details>
+
 ## Try a button press
 
 The [button tests](examples/buttons.blood) pass timestamps in microseconds to the production state machine. A press must stay down for 12 milliseconds. Once it qualifies, timing starts at first contact. A bounce that ends one microsecond too soon leaves the stopwatch at zero.
@@ -55,6 +80,7 @@ set -euo pipefail
 : "${work:?Run the build first}"
 cp "$work/release.bin.elf" "$work/release.elf"
 export S3_TEST_DIR="$work"
+export ASSETS="${ASSETS:-$work/reference/assets}"
 for unit in font native package; do
   (cd "$unit" && "$BLOOD" --db "$work/db-$unit" test)
 done
