@@ -193,6 +193,14 @@ Three kinds of bytes sit beside the instructions. The compiler stores shared num
 
 ## Firmware explorer
 
+[**Download the full interactive hex explorer**](https://github.com/xberenguer/stopwatch-blood/releases/download/v1.0.0/firmware-explorer.html) · [Browse the expandable listing here](#explore-by-component) · [Raw hex](#raw-hex)
+
+[![Preview of the full offline inspector. The selected 28 F2 instruction at 0x11DD points to line 12 of the Blood input driver. Select the image to download the interactive HTML.](docs/inspector.svg)](https://github.com/xberenguer/stopwatch-blood/releases/download/v1.0.0/firmware-explorer.html)
+
+Select the preview to download the original viewer, then open `firmware-explorer.html` in a browser. A checkout also includes the complete viewer in `docs/firmware-explorer.html`. It works offline without a server.
+
+Try `0x11DD`. Select either byte to see the instruction, its address in RAM and the Blood line that produced it. Switch to **Blood source** to go the other way. Select **0x11D7** and follow the constant to see which other instructions reuse it. The arrow keys move through bytes and rows. The inspector arrows step through instructions and data fields.
+
 **11,424 bytes · 68 functions · 3,840 instructions.** Open any range below to inspect the actual firmware on this page. The first number on each line is a hexadecimal file offset.
 
 ### From a Blood line to eight bytes

@@ -1,6 +1,6 @@
 # All 11,424 bytes of the stopwatch
 
-[Explore the firmware on GitHub](https://github.com/xberenguer/stopwatch-blood#firmware-explorer) · [Browse the raw hex on the main page](https://github.com/xberenguer/stopwatch-blood#raw-hex) · [Release files](https://github.com/xberenguer/stopwatch-blood/releases/tag/v1.0.0)
+[Explore the firmware on GitHub](https://github.com/xberenguer/stopwatch-blood#firmware-explorer) · [Browse the raw hex on the main page](https://github.com/xberenguer/stopwatch-blood#raw-hex) · [Download the full interactive HTML](https://github.com/xberenguer/stopwatch-blood/releases/download/v1.0.0/firmware-explorer.html) · [Release files](https://github.com/xberenguer/stopwatch-blood/releases/tag/v1.0.0)
 
 Open any component on the main page to follow its Blood lines and machine instructions. This guide also provides a [plain text dump](firmware.hex.txt) and separate annotated listings.
 
