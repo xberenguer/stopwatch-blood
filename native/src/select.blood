@@ -1,0 +1,121 @@
+namespace xt
+
+fn simple_op(k:str)->str {
+    if k=="add" {"add.n"} else if k=="sub" {"sub"} else if k=="mul" {"mull"}
+    else if k=="udiv" {"quou"} else if k=="urem" {"remu"}
+    else if k=="and" || k=="or" || k=="xor" {k.clone()} else {""}
+}
+
+fn select_body(f:Func,mut b:Body,mut img:Image)->bool needs {std.sys.Stdio} {
+    let a=Alloc {loc:Vec.new(),uses:Vec.new()}
+    if !allocate(f,mut a) {std.sys.Stdio.eprintln("Allocation failed for ${f.name}");return false}
+    emit(mut b,"entry",1,0,0,((a.space+47)&0xfffffff0).to_i32())
+    let index=0u64
+    let dst=[0u32;6]
+    let src=[0u32;6]
+    while index<f.code.len() && f.code[index].kind=="arg" {
+        let op=f.code[index]
+        if op.imm>=6 {return false}
+        if a.uses[op.d.to_u64()]!=0 {
+            dst[op.imm.to_u64()]=a.loc[op.d.to_u64()]
+            src[op.imm.to_u64()]=op.imm+2
+        }
+        index+=1
+    }
+    shuffle(mut b,mut dst,mut src)
+    while index<f.code.len() {
+        let o=f.code[index]
+        let k=o.kind
+        index+=1
+        if k=="nop" {continue}
+        if k=="label" || k=="jmp" {
+            if k=="label" {b.ins.push(Ins {kind:"label",label:o.imm})}
+            else if index==f.code.len() || f.code[index].kind!="label" || f.code[index].imm!=o.imm {
+                branch(mut b,"j",0,0,o.imm)
+            }
+            continue
+        }
+        if k=="trap" {emit(mut b,"ill",0,0,0,0);continue}
+        let loc=a.loc[o.d.to_u64()]
+        let d=if loc>=16 {8u32} else {loc}
+        if k=="call" {
+            if o.args.len()>6 {return false}
+            let to=[0u32;6]
+            let from=[0u32;6]
+            for j in 0..o.args.len() {
+                to[j]=10+j.to_u32()
+                from[j]=a.loc[o.args[j].to_u64()]
+            }
+            shuffle(mut b,mut to,mut from)
+            b.ins.push(Ins {kind:"call8",target:o.target.clone()})
+            let out=[loc,a.loc[o.d2.to_u64()]]
+            let result=[10u32,11]
+            shuffle(mut b,mut out,mut result)
+            continue
+        }
+        if k=="ret" {
+            let to=[if o.x==0 {0u32} else {2},if o.y==0 {0u32} else {3}]
+            let from=[a.loc[o.x.to_u64()],a.loc[o.y.to_u64()]]
+            shuffle(mut b,mut to,mut from)
+            emit(mut b,"retw.n",0,0,0,0)
+            continue
+        }
+        let x=take_reg(mut b,a.loc[o.x.to_u64()],8)
+        let y=take_reg(mut b,a.loc[o.y.to_u64()],9)
+        if k=="jz" || k=="jnz" {
+            branch(mut b,if k=="jz" {"beqz"} else {"bnez"},x,0,o.imm)
+            continue
+        }
+        if k=="write32" || k=="store32" || k=="store8" || k=="store16" {
+            if k=="write32" {emit(mut b,"memw",0,0,0,0)}
+            mem(mut b,if k=="store8" {"s8i"} else if k=="store16" {"s16i"} else {"s32i"},y,x,o.imm)
+            continue
+        }
+        let binary=simple_op(k)
+        let cmp=comparison(k)
+        if k=="mov" {mov(mut b,d,x)}
+        else if k=="slli" || k=="srli" {emit(mut b,k,d,x,0,o.imm.to_i32())}
+        else if k=="mask" {emit(mut b,"extui",d,x,0,o.imm.to_i32())}
+        else if k=="inc" || k=="dec" {add_small(mut b,d,x,if k=="inc" {o.imm.to_i32()} else {-o.imm.to_i32()})}
+        else if k=="const" {constant(mut b,mut img,d,o.imm)}
+        else if k=="data" {constant(mut b,mut img,d,0x3fc98000+824+o.imm)}
+        else if k=="addr" {add_small(mut b,d,1,o.imm.to_i32())}
+        else if k=="load32" || k=="load8" || k=="load16" || k=="read32" {
+            if k=="read32" {emit(mut b,"memw",0,0,0,0)}
+            let off=o.imm
+            if off>255 {
+                let tmp=if x==8 {9u32} else {8u32}
+                constant(mut b,mut img,tmp,off)
+                emit(mut b,"add.n",tmp,x,tmp,0)
+                x=tmp
+                off=0
+            }
+            mem(mut b,if k=="load8" {"l8ui"} else if k=="load16" {"l16ui"} else {"l32i"},d,x,off)
+        } else if binary!="" {emit(mut b,binary,d,x,y,0)}
+        else if k=="shr" || k=="shl" {
+            emit(mut b,if k=="shr" {"ssr"} else {"ssl"},y,0,0,0)
+            emit(mut b,if k=="shr" {"srl"} else {"sll"},d,x,0,0)
+        } else if cmp!="" {
+            if index<f.code.len() && a.uses[o.d.to_u64()]==1 {
+                let next=f.code[index]
+                if (next.kind=="jz" || next.kind=="jnz") && next.x==o.d {
+                    branch(mut b,if next.kind=="jz" {inverse(cmp)} else {cmp.clone()},x,y,next.imm)
+                    index+=1
+                    continue
+                }
+            }
+            if d!=x && d!=y {
+                emit(mut b,"movi.n",d,0,0,0)
+                emit(mut b,inverse(cmp),x,y,0,5)
+                emit(mut b,"movi.n",d,0,0,1)
+            } else {
+                emit(mut b,cmp,x,y,0,8)
+                emit(mut b,"movi.n",d,0,0,0)
+                emit(mut b,"j",0,0,0,5)
+                emit(mut b,"movi.n",d,0,0,1)
+            }
+        } else {std.sys.Stdio.eprintln("Unsupported operation $k in ${f.name}");return false}
+        put_reg(mut b,loc,d)
+    }
+    true
+}

@@ -1,0 +1,46 @@
+namespace xt
+
+fn compile_watch(root:str,masks:str,out:str,mapfile:str)->bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let tree=Tree {}
+    if !parse(root,mut tree) {return false}
+    let p=Program {funcs:Vec.new(),data:std.bytes.Bytes.new()}
+    if !lower(tree,mut p) {return false}
+    for i in 0..p.funcs.len() {opt(mut p.funcs[i]);io_pages(mut p.funcs[i])}
+    let data=std.sys.Fs.read(masks)?
+    if data.len()!=824 {return false}
+    let dram=std.bytes.Bytes.with_capacity(1024)
+    dram.push_bytes(data)
+    dram.push_bytes(p.data)
+    while dram.len()%4!=0 {dram.push_byte(0)}
+    let img=Image {pool:Vec.new(),bodies:Vec.new()}
+    for round in 0..2u64 {
+        for f in p.funcs {
+            if (round==0)!=(f.name=="blood_entry") {continue}
+            let b=Body {name:f.name.clone(),ins:Vec.new(),labels:zeros(8193)}
+            if !select_body(f,mut b,mut img) {return false}
+            img.bodies.push(move b)
+        }
+    }
+    if !position(mut img) {std.sys.Stdio.eprintln("Layout exceeds SRAM ${img.next}");return false}
+    let code=std.bytes.Bytes.new()
+    let syms=std.bytes.Bytes.new()
+    let entry=0u32
+    if !output_code(img,mut code,mut syms,mut entry) {return false}
+    let elf=std.bytes.Bytes.new()
+    std.sys.Stdio.eprintln("${img.bodies.len()} functions, ${dram.len()} data bytes, ${code.len()} IRAM bytes, ${img.pool.len()} literal words, entry $entry")
+    if !write_elf(dram,code,entry,mut elf) {return false}
+    std.sys.Fs.write_atomic(out,elf)?
+    std.sys.Fs.write_atomic(mapfile,syms)?
+    true
+}
+pub fn main()->u8 {
+    provide {std.sys.Host} {
+        let args=std.os.args()
+        if args.len()!=4 {
+            std.sys.Stdio.eprintln("Usage  xt SOURCE_DIR MASKS OUT.elf OUT.map")
+            return 2
+        }
+        let ok=compile_watch(args[0],args[1],args[2],args[3]) ?? {return 1}
+        if ok {0} else {1}
+    }
+}

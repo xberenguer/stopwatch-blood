@@ -1,0 +1,638 @@
+namespace xt
+
+// Direct lowering for the watch source subset. Values live in virtual
+// registers. 64-bit words and slices use two registers, low word or pointer
+// first. Record parameters are addresses, including immutable parameters.
+const L_BOOL:u32=1
+const L_U8:u32=2
+const L_U16:u32=3
+const L_U32:u32=4
+const L_I32:u32=5
+const L_U64:u32=6
+const L_BYTES:u32=7
+const L_WORDS:u32=8
+const L_ARR8:u32=9
+const L_ARR16:u32=10
+const L_RECORD:u32=16
+const L_STMT:u32=0xffffffff
+
+@derive(Copy)
+struct LVal { ty:u32=0, x:u32=0, y:u32=0, count:u32=0 }
+@derive(Copy)
+struct LPlace { ty:u32=0, base:u32=0, off:u32=0, count:u32=0 }
+struct LBinding { name:str, v:LVal }
+struct LCtx {
+    f:Func, vars:Vec<LBinding>, data:std.bytes.Bytes, data_start:u32,
+    returns:u32, next:u32=0, at_break:u32=0, at_next:u32=0,
+    fail:str="", fault:u32=0
+}
+fn l_bad(mut c:LCtx,reason:str) -> LVal {
+    if c.fail=="" { c.fail=reason.clone() }
+    LVal {}
+}
+fn l_lookup(t:Tree,pkg:str,kind:str,name:str) -> u64 {
+    for id in t.roots {
+        let n=t.nodes[id]
+        if n.kind==kind && n.text==name && n.pkg==pkg { return id }
+    }
+    0
+}
+fn l_type(t:Tree,pkg:str,name:str) -> u32 {
+    if name=="" { return 0 }
+    if name=="bool" { return L_BOOL }
+    if name=="u8" { return L_U8 }
+    if name=="u16" { return L_U16 }
+    if name=="u32" { return L_U32 }
+    if name=="i32" { return L_I32 }
+    if name=="u64" { return L_U64 }
+    if name=="[u8]" { return L_BYTES }
+    if name=="[u16]" { return L_WORDS }
+    if name.starts_with("[u8;") { return L_ARR8 }
+    if name.starts_with("[u16;") { return L_ARR16 }
+    let i=l_lookup(t,pkg,"struct",name)
+    if i!=0 { return L_RECORD+i.to_u32() }
+    L_STMT
+}
+fn l_count(ty:str) -> u32 {
+    let item=ty.split(";")
+    if item.len()!=2 {return 0}
+    let n=item[1].strip_suffix("]") ?? ""
+    (std.num.parse_u64(n) ?? 0).to_u32()
+}
+fn l_size(t:Tree,ty:u32,count:u32) -> u32 {
+    if ty==L_BOOL || ty==L_U8 {return 1}
+    if ty==L_U16 {return 2}
+    if ty==L_ARR8 {return count}
+    if ty==L_ARR16 {return 2*count}
+    if ty==L_U64 || ty==L_BYTES || ty==L_WORDS {return 8}
+    if ty==L_STMT || ty==0 {return 0}
+    if ty<L_RECORD {return 4}
+    let n=t.nodes[(ty-L_RECORD).to_u64()]
+    let total=0u32
+    for i in n.kids {
+        let field=t.nodes[i]
+        let k=l_type(t,field.pkg,field.ty)
+        total+=l_size(t,k,l_count(field.ty))
+    }
+    total
+}
+fn l_pair(ty:u32) -> bool { ty==L_U64 || ty==L_BYTES || ty==L_WORDS }
+fn l_reg(mut c:LCtx) -> u32 {
+    c.f.regs+=1
+    c.f.regs
+}
+fn l_temp(mut c:LCtx,ty:u32) -> LVal {
+    if ty==0 || ty==L_STMT {return LVal {}}
+    let x=l_reg(mut c)
+    let y=if l_pair(ty) {l_reg(mut c)} else {0}
+    LVal {ty,x,y}
+}
+fn l_op(mut c:LCtx,kind:str,d:u32,x:u32,y:u32,imm:u32) {
+    c.f.code.push(Op {kind:kind.clone(),d,x,y,imm,args:Vec.new()})
+}
+fn l_emit(mut c:LCtx,kind:str,x:u32,y:u32,imm:u32) -> u32 {
+    let r=l_reg(mut c)
+    l_op(mut c,kind,r,x,y,imm)
+    r
+}
+fn l_bin(mut c:LCtx,kind:str,x:u32,y:u32) -> u32 { l_emit(mut c,kind,x,y,0) }
+fn l_k(mut c:LCtx,n:u32) -> u32 { l_emit(mut c,"const",0,0,n) }
+fn l_num(mut c:LCtx,ty:u32,n:u64) -> LVal {
+    let x=l_k(mut c,(n&0xffffffff).to_u32())
+    let y=if ty==L_U64 { l_k(mut c,(n>>32).to_u32()) } else {0}
+    LVal {ty,x,y}
+}
+fn l_literal(s:str) -> u64 {
+    if !s.starts_with("0x") { return std.num.parse_u64(s) ?? 0 }
+    let b:[u8]=s
+    let n=0u64
+    for i in 2..b.len() {
+        let d=b[i].to_u64()
+        n=(n<<4) | (if d<=57 {d-48} else {(d|32)-87})
+    }
+    n
+}
+fn l_mark(mut c:LCtx) -> u32 { c.next+=1
+    c.next
+}
+fn l_here(mut c:LCtx,id:u32) { l_op(mut c,"label",0,0,0,id) }
+fn l_jump(mut c:LCtx,id:u32) { l_op(mut c,"jmp",0,0,0,id) }
+fn l_copy(mut c:LCtx,d:LVal,v:LVal) {
+    if d.x!=v.x {l_op(mut c,"mov",d.x,v.x,0,0)}
+    if d.y!=0 && d.y!=v.y {
+        if v.y!=0 {l_op(mut c,"mov",d.y,v.y,0,0)}
+        else {l_op(mut c,"const",d.y,0,0,0)}
+    }
+}
+fn l_bind(mut c:LCtx,name:str,v:LVal) {
+    c.vars.push(LBinding {name:name.clone(),v})
+}
+fn l_find(c:LCtx,name:str) -> LVal {
+    let i=c.vars.len()
+    while i!=0 {
+        i-=1
+        if c.vars[i].name==name {return c.vars[i].v}
+    }
+    LVal {}
+}
+fn l_drop(mut c:LCtx,start:u64) {
+    while c.vars.len()>start { let _=c.vars.pop() ?? {return} }
+}
+fn l_name(n:Node) -> str {
+    if n.extra!="" { return n.extra.clone() }
+    std.text.join([n.pkg.clone(),"__",n.text.clone()],"")
+}
+
+
+// Comparisons produce exactly 0 or 1. The carry/borrow bit depends solely
+// on the unsigned low words. Shifts on u64 are constant in this source.
+fn l_cmp(mut c:LCtx,kind:str,a:LVal,b:LVal) -> u32 {
+    if kind==">" {return l_cmp(mut c,"<",b,a)}
+    if kind=="<=" {return l_cmp(mut c,">=",b,a)}
+    let signed=a.ty==L_I32 || b.ty==L_I32
+    if a.ty!=L_U64 && b.ty!=L_U64 {
+        let op=if kind=="==" {"eq"} else if kind=="!=" {"ne"}
+            else if kind=="<" {if signed {"lt"} else {"ltu"}}
+            else if signed {"ge"} else {"geu"}
+        return l_bin(mut c,op,a.x,b.x)
+    }
+    let ah=if a.y!=0 {a.y} else {l_k(mut c,0)}
+    let bh=if b.y!=0 {b.y} else {l_k(mut c,0)}
+    if kind=="==" || kind=="!=" {
+        let l=l_bin(mut c,"xor",a.x,b.x)
+        let h=l_bin(mut c,"xor",ah,bh)
+        let any=l_bin(mut c,"or",l,h)
+        let z=l_k(mut c,0)
+        return l_bin(mut c,if kind=="==" {"eq"} else {"ne"},any,z)
+    }
+    let lo=l_bin(mut c,if kind=="<" {"ltu"} else {"geu"},a.x,b.x)
+    let eq=l_bin(mut c,"eq",ah,bh)
+    let hi=if kind=="<" {l_bin(mut c,"ltu",ah,bh)} else {l_bin(mut c,"ltu",bh,ah)}
+    let tied=l_bin(mut c,"and",eq,lo)
+    l_bin(mut c,"or",hi,tied)
+}
+fn l_wide_shift(mut c:LCtx,a:LVal,n:u32,left:bool) -> LVal {
+    if n>=64 {return l_bad(mut c,"oversized u64 shift")}
+    if n==0 {return a}
+    let op=if left {"shl"} else {"shr"}
+    let other=if left {"shr"} else {"shl"}
+    let src=if left {a.x} else {a.y}
+    let dst=if left {a.y} else {a.x}
+    let low=0u32
+    let high=0u32
+    if n>=32 {
+        low=l_k(mut c,0)
+        high=src
+        if n>32 {
+            let r=l_k(mut c,n-32)
+            high=l_bin(mut c,op,src,r)
+        }
+    } else {
+        let r=l_k(mut c,n)
+        let q=l_k(mut c,32-n)
+        low=l_bin(mut c,op,src,r)
+        let part=l_bin(mut c,other,src,q)
+        let shifted=l_bin(mut c,op,dst,r)
+        high=l_bin(mut c,"or",part,shifted)
+    }
+    let v=l_temp(mut c,L_U64)
+    let x=if left {low} else {high}
+    let y=if left {high} else {low}
+    l_copy(mut c,v,LVal {ty:L_U64,x,y})
+    v
+}
+fn l_arith(mut c:LCtx,k:str,a:LVal,b:LVal) -> LVal {
+    if k=="==" || k=="!=" || k=="<" || k=="<=" || k==">" || k==">=" {
+        let x=l_cmp(mut c,k,a,b)
+        return LVal {ty:L_BOOL,x}
+    }
+    let op=if k=="+" {"add"} else if k=="-" {"sub"} else if k=="*" {"mul"}
+        else if k=="/" {"udiv"} else if k=="%" {"urem"} else if k=="&" {"and"}
+        else if k=="|" {"or"} else if k=="^" {"xor"} else if k=="<<" {"shl"}
+        else if k==">>" {"shr"} else {""}
+    if op=="" {return l_bad(mut c,"unknown binary operator $k")}
+    if a.ty!=L_U64 && b.ty!=L_U64 {
+        let ty=if a.ty==L_I32 || b.ty==L_I32 {L_I32} else {a.ty}
+        let x=l_bin(mut c,op,a.x,b.x)
+        return LVal {ty,x}
+    }
+    let ah=if a.y==0 {l_k(mut c,0)} else {a.y}
+    let bh=if b.y==0 {l_k(mut c,0)} else {b.y}
+    let out=l_temp(mut c,L_U64)
+    l_op(mut c,op,out.x,a.x,b.x,0)
+    if op=="add" || op=="sub" {
+        let carry=if op=="add" { l_bin(mut c,"ltu",out.x,a.x) }
+            else {l_bin(mut c,"ltu",a.x,b.x)}
+        let high=l_bin(mut c,op,ah,bh)
+        l_op(mut c,op,out.y,high,carry,0)
+    } else if op=="or" || op=="and" || op=="xor" {
+        l_op(mut c,op,out.y,ah,bh,0)
+    } else {return l_bad(mut c,"unsupported u64 operator $k")}
+    out
+}
+fn l_cast(mut c:LCtx,v:LVal,ty:u32) -> LVal {
+    if ty==v.ty {return v}
+    if ty==L_U64 {
+        let out=l_temp(mut c,L_U64)
+        l_copy(mut c,out,v)
+        return out
+    }
+    if ty==L_U8 || ty==L_U16 {
+        let mask=l_k(mut c,if ty==L_U8 {255} else {65535})
+        return LVal {ty,x:l_bin(mut c,"and",v.x,mask)}
+    }
+    if ty==L_U32 || ty==L_I32 {return LVal {ty,x:v.x}}
+    l_bad(mut c,"unsupported cast")
+}
+
+
+// Every record in the source is naturally aligned by field order. Compute
+// offsets from the parsed field list and reject implicit padding requirements.
+fn l_place(t:Tree,mut c:LCtx,id:u64) -> LPlace {
+    let n=t.nodes[id]
+    let base=l_expr(t,mut c,n.a,0)
+    if n.kind=="member" && base.ty>=L_RECORD && base.ty!=L_STMT {
+        let def=t.nodes[(base.ty-L_RECORD).to_u64()]
+        let off=0u32
+        for key in def.kids {
+            let field=t.nodes[key]
+            let ty=l_type(t,def.pkg,field.ty)
+            let count=l_count(field.ty)
+            let size=l_size(t,ty,count)
+            let align=if ty==L_ARR8 {1u32} else if ty==L_ARR16 {2u32}
+                else {std.num.min(size,8u32)}
+            if size==0 || off%align!=0 {
+                let _=l_bad(mut c,"unsupported record layout")
+                return LPlace {}
+            }
+            if field.text==n.text {
+                // Xtensa load/store offsets are unsigned scaled bytes.
+                if off>255 {
+                    let delta=l_k(mut c,off)
+                    let addr=l_bin(mut c,"add",base.x,delta)
+                    return LPlace {ty,base:addr,count}
+                }
+                return LPlace {ty,base:base.x,off,count}
+            }
+            off+=size
+        }
+    } else if n.kind=="index" &&
+       (base.ty==L_BYTES || base.ty==L_WORDS || base.ty==L_ARR8 || base.ty==L_ARR16) {
+        let idx=l_expr(t,mut c,n.b,L_U32)
+        let bound=if base.count!=0 {l_k(mut c,base.count)} else {base.y}
+        if c.fault==0 {c.fault=l_mark(mut c)}
+        let fault=c.fault
+        if idx.y!=0 { l_op(mut c,"jnz",0,idx.y,0,fault) }
+        let ok=l_bin(mut c,"ltu",idx.x,bound)
+        l_op(mut c,"jz",0,ok,0,fault)
+        let wide=base.ty==L_WORDS || base.ty==L_ARR16
+        let delta=if wide {l_bin(mut c,"add",idx.x,idx.x)} else {idx.x}
+        let addr=l_bin(mut c,"add",base.x,delta)
+        return LPlace {ty:if wide {L_U16} else {L_U8},base:addr}
+    }
+    let _=l_bad(mut c,"unknown field or array")
+    LPlace {}
+}
+fn l_load(mut c:LCtx,loc:LPlace) -> LVal {
+    let ty=loc.ty
+    if ty==L_ARR8 || ty==L_ARR16 || ty>=L_RECORD {
+        let x=loc.base
+        if loc.off!=0 {
+            let off=l_k(mut c,loc.off)
+            x=l_bin(mut c,"add",loc.base,off)
+        }
+        return LVal {ty,x,count:loc.count}
+    }
+    let op=if ty==L_U8 {"load8"} else if ty==L_U16 {"load16"} else {"load32"}
+    let x=l_emit(mut c,op,loc.base,0,loc.off)
+    let y=if ty==L_U64 {l_emit(mut c,"load32",loc.base,0,loc.off+4)} else {0}
+    LVal {ty,x,y}
+}
+fn l_store(mut c:LCtx,loc:LPlace,v:LVal) {
+    let op=if loc.ty==L_U8 {"store8"} else if loc.ty==L_U16 {"store16"} else {"store32"}
+    l_op(mut c,op,0,loc.base,v.x,loc.off)
+    if loc.ty==L_U64 {
+        let hi=if v.y!=0 {v.y} else {l_k(mut c,0)}
+        l_op(mut c,"store32",0,loc.base,hi,loc.off+4)
+    }
+}
+fn l_init(t:Tree,mut c:LCtx,n:Node) -> LVal {
+    let ty=l_type(t,n.pkg,n.text)
+    if n.text!="Label" || ty==L_STMT || n.kids.len()!=0 || l_size(t,ty,0)!=14 {
+        return l_bad(mut c,"unsupported local initializer")
+    }
+    let off=c.f.stack
+    c.f.stack+=16
+    let x=l_emit(mut c,"addr",0,0,off)
+    let z=l_k(mut c,0)
+    for i in 0..4u32 {l_op(mut c,"store32",0,x,z,i*4)}
+    LVal {ty,x}
+}
+
+
+fn l_path(t:Tree,id:u64) -> str {
+    let n=t.nodes[id]
+    if n.kind=="id" {return n.text.clone()}
+    if n.kind!="member" {return ""}
+    let left=l_path(t,n.a)
+    if left.is_empty() {return ""}
+    std.text.join([left.clone(),".",n.text.clone()],"")
+}
+fn l_call(t:Tree,mut c:LCtx,n:Node) -> LVal {
+    let name=l_path(t,n.a)
+    let callee=t.nodes[n.a]
+    if name=="std.num.min" || name=="std.num.max" {
+        if n.kids.len()!=2 {return l_bad(mut c,"expected two operands")}
+        let a=l_expr(t,mut c,n.kids[0],0)
+        let b=l_expr(t,mut c,n.kids[1],a.ty)
+        let check=l_cmp(mut c,if name=="std.num.min" {"<"} else {">="},a,b)
+        let end=l_mark(mut c)
+        let result=l_temp(mut c,a.ty)
+        l_copy(mut c,result,a)
+        l_op(mut c,"jnz",0,check,0,end)
+        l_copy(mut c,result,b)
+        l_here(mut c,end)
+        return result
+    }
+    if callee.kind=="member" {
+        let k=callee.text
+        if k=="len" || k.starts_with("to_") || k.starts_with("wrapping_") {
+            let a=l_expr(t,mut c,callee.a,0)
+            if k=="len" {return LVal {ty:L_U32,x:a.y}}
+            if k.starts_with("to_") {
+                return l_cast(mut c,a,l_type(t,n.pkg,k.strip_prefix("to_") ?? ""))
+            }
+            if n.kids.len()!=1 {return l_bad(mut c,"invalid wrapping operands")}
+            let b=l_expr(t,mut c,n.kids[0],a.ty)
+            let op=if k=="wrapping_add" {"+"} else if k=="wrapping_sub" {"-"}
+                else if k=="wrapping_mul" {"*"} else {""}
+            return l_arith(mut c,op,a,b)
+        }
+    }
+    let kind=if callee.kind=="member" {"extern"} else {"fn"}
+    let id=l_lookup(t,n.pkg,kind,name)
+    if id==0 {return l_bad(mut c,"unresolved call $name")}
+    let fnc=t.nodes[id]
+    if n.kids.len()!=fnc.kids.len() {return l_bad(mut c,"argument count for $name")}
+    let args:Vec<u32>=Vec.new()
+    for i in 0..n.kids.len() {
+        let param=t.nodes[fnc.kids[i]]
+        let ty=l_type(t,fnc.pkg,param.ty)
+        let a=l_expr(t,mut c,n.kids[i],ty)
+        args.push(a.x)
+        if l_pair(ty) {
+            if a.y==0 {return l_bad(mut c,"missing high word for $name")}
+            args.push(a.y)
+        }
+    }
+    if args.len()>6 {return l_bad(mut c,"too many words for $name")}
+    let target=l_name(fnc)
+    let result=l_temp(mut c,l_type(t,fnc.pkg,fnc.ty))
+    if kind=="extern" && (target=="read32" || target=="read8") {
+        l_op(mut c,if target=="read32" {"read32"} else {"load8"},result.x,args[0],0,0)
+    } else if kind=="extern" && (target=="write32" || target=="write8") {
+        l_op(mut c,if target=="write32" {"write32"} else {"store8"},0,args[0],args[1],0)
+    } else {
+        c.f.code.push(Op {kind:"call",d:result.x,d2:result.y,target:move target,args:move args})
+    }
+    result
+}
+
+
+// Emit each conditional edge before lowering its right operand. In particular
+// an unused read of a device register must never be hoisted out of && or ||.
+fn l_branch(t:Tree,mut c:LCtx,id:u64,on:bool,dest:u32) {
+    let n=t.nodes[id]
+    if n.kind=="unary" && n.text=="!" {
+        l_branch(t,mut c,n.a,!on,dest)
+    } else if n.kind=="binary" && (n.text=="&&" || n.text=="||") {
+        if (n.text=="||")==on {
+            l_branch(t,mut c,n.a,on,dest)
+            l_branch(t,mut c,n.b,on,dest)
+        } else {
+            let skip=l_mark(mut c)
+            l_branch(t,mut c,n.a,!on,skip)
+            l_branch(t,mut c,n.b,on,dest)
+            l_here(mut c,skip)
+        }
+    } else if n.kind=="bool" {
+        if (n.text=="true")==on {l_jump(mut c,dest)}
+    } else {
+        let probe=l_expr(t,mut c,id,L_BOOL)
+        l_op(mut c,if on {"jnz"} else {"jz"},0,probe.x,0,dest)
+    }
+}
+fn l_if(t:Tree,mut c:LCtx,n:Node,want:u32) -> LVal {
+    let no=l_mark(mut c)
+    l_branch(t,mut c,n.a,false,no)
+    let a=l_expr(t,mut c,n.b,want)
+    if n.c==0 {
+        l_here(mut c,no)
+        return LVal {}
+    }
+    let end=l_mark(mut c)
+    let ty=if want==0 {a.ty} else {want}
+    let result=l_temp(mut c,ty)
+    if result.x!=0 {l_copy(mut c,result,a)}
+    l_jump(mut c,end)
+    l_here(mut c,no)
+    let b=l_expr(t,mut c,n.c,ty)
+    if result.x!=0 {l_copy(mut c,result,b)}
+    l_here(mut c,end)
+    result
+}
+fn l_loop(t:Tree,mut c:LCtx,n:Node) {
+    let scope=c.vars.len()
+    let saved_break=c.at_break
+    let saved_next=c.at_next
+    let probe=l_mark(mut c)
+    let end=l_mark(mut c)
+    c.at_break=end
+    c.at_next=probe
+    if n.kind=="for" {
+        let start=l_expr(t,mut c,n.a,L_U32)
+        let limit=l_expr(t,mut c,n.b,L_U32)
+        let it=l_temp(mut c,L_U32)
+        l_copy(mut c,it,start)
+        l_bind(mut c,n.text,it)
+        let step=l_mark(mut c)
+        c.at_next=step
+        l_here(mut c,probe)
+        let ok=l_bin(mut c,"ltu",it.x,limit.x)
+        l_op(mut c,"jz",0,ok,0,end)
+        let _=l_expr(t,mut c,n.c,L_STMT)
+        l_here(mut c,step)
+        let one=l_k(mut c,1)
+        l_op(mut c,"add",it.x,it.x,one,0)
+    } else {
+        l_here(mut c,probe)
+        l_branch(t,mut c,n.a,false,end)
+        let _=l_expr(t,mut c,n.b,L_STMT)
+    }
+    l_jump(mut c,probe)
+    l_here(mut c,end)
+    c.at_break=saved_break
+    c.at_next=saved_next
+    l_drop(mut c,scope)
+}
+fn l_assign(t:Tree,mut c:LCtx,n:Node) {
+    let place=t.nodes[n.a]
+    let local=place.kind=="id"
+    let var=if local {l_find(c,place.text)} else {LVal {}}
+    let mem=if local {LPlace {}} else {l_place(t,mut c,n.a)}
+    let ty=if local {var.ty} else {mem.ty}
+    if ty==0 {
+        let _=l_bad(mut c,"unknown assignment target")
+        return
+    }
+    let v=l_expr(t,mut c,n.b,ty)
+    if n.text!="=" {
+        let before=if local {var} else {l_load(mut c,mem)}
+        let op=n.text.strip_suffix("=") ?? ""
+        v=l_arith(mut c,op,before,v)
+    }
+    if local {l_copy(mut c,var,v)} else {l_store(mut c,mem,v)}
+}
+fn l_stmt(t:Tree,mut c:LCtx,n:Node,want:u32) -> LVal {
+    let k=n.kind
+    if k=="block" {
+        let scope=c.vars.len()
+        let result=LVal {}
+        for i in 0..n.kids.len() {
+            let expected=if i+1==n.kids.len() {want} else {L_STMT}
+            result=l_expr(t,mut c,n.kids[i],expected)
+        }
+        l_drop(mut c,scope)
+        return result
+    } else if k=="if" { return l_if(t,mut c,n,want) }
+    else if k=="let" {
+        let ty=l_type(t,n.pkg,n.ty)
+        let v=l_expr(t,mut c,n.a,ty)
+        if n.text!="_" {
+            if v.x==0 {return l_bad(mut c,"missing initializer value")}
+            let local=l_temp(mut c,if ty==0 {v.ty} else {ty})
+            l_copy(mut c,local,v)
+            l_bind(mut c,n.text,local)
+        }
+    } else if k=="assign" { l_assign(t,mut c,n) }
+    else if k=="for" || k=="while" { l_loop(t,mut c,n) }
+    else if k=="break" || k=="continue" {
+        let label=if k=="break" {c.at_break} else {c.at_next}
+        if label==0 {return l_bad(mut c,"missing loop")}
+        l_jump(mut c,label)
+    } else if k=="return" {
+        let ty=c.returns
+        let v=if n.a==0 {LVal {}} else {l_expr(t,mut c,n.a,ty)}
+        l_op(mut c,"ret",0,v.x,v.y,0)
+    } else {return l_bad(mut c,"unknown node $k")}
+    LVal {}
+}
+
+
+fn l_expr(t:Tree,mut c:LCtx,id:u64,want:u32) -> LVal {
+    if id==0 || !c.fail.is_empty() {return LVal {}}
+    let n=t.nodes[id]
+    let kind=n.kind
+    let text=n.text
+    if kind=="int" {
+        let ty=l_type(t,n.pkg,n.ty)
+        if ty==0 {ty=if want==L_U64 || want==L_I32 {want} else {L_U32}}
+        return l_num(mut c,ty,l_literal(text))
+    }
+    if kind=="bool" {return l_num(mut c,L_BOOL,if text=="true" {1} else {0})}
+    if kind=="str" {
+        let at=c.data_start+c.data.len().to_u32()
+        let v=l_temp(mut c,L_BYTES)
+        l_op(mut c,"data",v.x,0,0,at)
+        c.data.push_str(text)
+        let length=c.data_start+c.data.len().to_u32()-at
+        l_op(mut c,"const",v.y,0,0,length)
+        return v
+    }
+    if kind=="id" {
+        let val=l_find(c,text)
+        if val.ty!=0 {return val}
+        let key=l_lookup(t,n.pkg,"const",text)
+        if key==0 {return l_bad(mut c,"unknown variable $text")}
+        let def=t.nodes[key]
+        return l_expr(t,mut c,def.a,l_type(t,def.pkg,def.ty))
+    }
+    if kind=="binary" {
+        if text=="&&" || text=="||" {
+            let end=l_mark(mut c)
+            let v=l_temp(mut c,L_BOOL)
+            l_op(mut c,"const",v.x,0,0,0)
+            l_branch(t,mut c,id,false,end)
+            l_op(mut c,"const",v.x,0,0,1)
+            l_here(mut c,end)
+            return v
+        }
+        let a=l_expr(t,mut c,n.a,want)
+        if (text=="<<" || text==">>") && a.ty==L_U64 {
+            let r=t.nodes[n.b]
+            if r.kind!="int" {return l_bad(mut c,"nonliteral u64 shift")}
+            return l_wide_shift(mut c,a,l_literal(r.text).to_u32(),text=="<<")
+        }
+        let b=l_expr(t,mut c,n.b,a.ty)
+        return l_arith(mut c,text,a,b)
+    }
+    if kind=="unary" {
+        let a=l_expr(t,mut c,n.a,want)
+        if text=="mut" {return a}
+        let zero=l_num(mut c,if text=="-" {L_I32} else {L_BOOL},0)
+        if text=="!" {return l_arith(mut c,"==",zero,a)}
+        if text=="-" {return l_arith(mut c,"-",zero,a)}
+        return l_bad(mut c,"unknown unary $text")
+    }
+    if kind=="call" {return l_call(t,mut c,n)}
+    if kind=="member" || kind=="index" {
+        let loc=l_place(t,mut c,id)
+        return l_load(mut c,loc)
+    }
+    if kind=="init" {return l_init(t,mut c,n)}
+    l_stmt(t,mut c,n,want)
+}
+
+
+fn lower(t:Tree,mut p:Program) -> bool needs { std.sys.Stdio } {
+    for id in t.roots {
+        let n=t.nodes[id]
+        if n.kind!="fn" || n.text=="main" {continue}
+        let name=l_name(n)
+        let ret=l_type(t,n.pkg,n.ty)
+        let c=LCtx {f:Func {name:name.clone(),code:Vec.new()},vars:Vec.new(),
+             data:std.bytes.Bytes.new(),data_start:p.data.len().to_u32(),returns:ret}
+        let pos=0u32
+        for key in n.kids {
+            let param=t.nodes[key]
+            let ty=l_type(t,n.pkg,param.ty)
+            if ty==0 || ty==L_STMT {return false}
+            let v=l_temp(mut c,ty)
+            l_op(mut c,"arg",v.x,0,0,pos)
+            pos+=1
+            if v.y!=0 {
+                l_op(mut c,"arg",v.y,0,0,pos)
+                pos+=1
+            }
+            l_bind(mut c,param.text,v)
+        }
+        if pos>6 || ret==L_STMT {return false}
+        let out=l_expr(t,mut c,n.a,if ret==0 {L_STMT} else {ret})
+        if c.fail!="" {
+            let detail=c.fail
+            std.sys.Stdio.eprintln("Cannot lower $name ($detail)")
+            return false
+        }
+        if ret==0 {l_op(mut c,"ret",0,0,0,0)}
+        else if out.x!=0 {l_op(mut c,"ret",0,out.x,out.y,0)}
+        else {l_op(mut c,"trap",0,0,0,0)}
+        if c.fault!=0 {
+            let fault=c.fault
+            l_here(mut c,fault)
+            l_op(mut c,"trap",0,0,0,0)
+        }
+        p.data.push_bytes(c.data)
+        p.funcs.push(move c.f)
+    }
+    !p.funcs.is_empty()
+}

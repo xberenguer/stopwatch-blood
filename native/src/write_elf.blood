@@ -1,0 +1,84 @@
+namespace xt
+
+// Minimal ELF32 executable for the ESP32-S3 image packer. All ELF offsets
+// refer to the file. Both PT_LOAD records use identical virtual and physical
+// SRAM addresses, and have no zero-initialized tails.
+fn elf_load(mut out:std.bytes.Bytes,start:u32,addr:u32,size:u32,flags:u32,alignment:u32) {
+    out.push_u32_le(1)
+    out.push_u32_le(start)
+    out.push_u32_le(addr)
+    out.push_u32_le(addr)
+    out.push_u32_le(size)
+    out.push_u32_le(size)
+    out.push_u32_le(flags)
+    out.push_u32_le(alignment)
+}
+
+fn elf_section(mut out:std.bytes.Bytes,name:u32,kind:u32,flags:u32,
+               addr:u32,start:u32,size:u32,alignment:u32) {
+    out.push_u32_le(name)
+    out.push_u32_le(kind)
+    out.push_u32_le(flags)
+    out.push_u32_le(addr)
+    out.push_u32_le(start)
+    out.push_u32_le(size)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(alignment)
+    out.push_u32_le(0)
+}
+
+// Validate all caller-supplied lengths and the absolute entry before
+// appending any bytes. Each SRAM region occupies at most 32 KiB, which
+// keeps the code below the DRAM alias and data below the font buffer.
+pub fn write_elf(dram:[u8],iram:[u8],entry:u32,mut out:std.bytes.Bytes) -> bool {
+    let daddr=0x3fc98000u32
+    let iaddr=0x40380000u32
+    let d=dram.len()
+    let i=iram.len()
+    if !out.is_empty() || d==0 || i==0 || d>0x8000 || i>0x8000 || (d|i)&3!=0 { return false }
+    if ((40+d+i)/16+1)*16+32>0x7000 { return false }
+    if entry<iaddr || entry&3!=0 { return false }
+    let pc=(entry-iaddr).to_u64()
+    if pc+3>i || iram[pc]!=0x36 || iram[pc+1]&15!=1 { return false }
+
+    // 52-byte ELF header, two 32-byte program headers, four 40-byte
+    // section headers, a 23-byte string table and one alignment byte.
+    let data_start=300u32
+    let code_start=((300+d+63)/64*64).to_u32()
+    out.push_u32_le(0x464c457f)
+    out.push_u32_le(0x00010101)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u16_le(2)
+    out.push_u16_le(94)
+    out.push_u32_le(1)
+    out.push_u32_le(entry)
+    out.push_u32_le(52)
+    out.push_u32_le(116)
+    out.push_u32_le(0)
+    out.push_u16_le(52)
+    out.push_u16_le(32)
+    out.push_u16_le(2)
+    out.push_u16_le(40)
+    out.push_u16_le(4)
+    out.push_u16_le(3)
+    elf_load(mut out,data_start,daddr,d.to_u32(),4,4)
+    elf_load(mut out,code_start,iaddr,i.to_u32(),5,64)
+    elf_section(mut out,0,0,0,0,0,0,0)
+    elf_section(mut out,1,1,2,daddr,data_start,d.to_u32(),4)
+    elf_section(mut out,7,1,6,iaddr,code_start,i.to_u32(),64)
+    elf_section(mut out,13,3,0,0,276,23,1)
+    out.push_byte(0)
+    out.push_str(".dram")
+    out.push_byte(0)
+    out.push_str(".iram")
+    out.push_byte(0)
+    out.push_str(".shstrtab")
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_bytes(dram)
+    while out.len()<code_start.to_u64() { out.push_byte(0) }
+    out.push_bytes(iram)
+    out.len()==code_start.to_u64()+i
+}

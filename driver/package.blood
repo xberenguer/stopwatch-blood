@@ -1,0 +1,6 @@
+Package {
+    name: "wbuild"
+    toolchain: "0.0.22"
+    entry: "wbuild.main"
+    src: "src"
+}

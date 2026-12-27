@@ -1,0 +1,156 @@
+namespace s3pack
+
+fn references() -> str needs { std.sys.Env } {
+    std.sys.Env.var("S3_TEST_DIR") ?? "../build"
+}
+
+test "the ESP image matches the verified firmware" {
+    provide { std.sys.Host } {
+        let root = references()
+        let elf = std.sys.Fs.read(std.path.join(root,"release.elf"))?
+        let expected = std.sys.Fs.read(std.path.join(root,"release.bin"))?
+        let out = std.bytes.Bytes.new()
+        assert image(elf,mut out)
+        assert out.len()==11424
+        assert equal(out,expected)
+        let p = Plan {}
+        assert read_elf(elf,mut p)
+        let bytes = out.view_of()
+        let mut_sum = 0xefu8
+        let cursor = 24u64
+        for item in [p.data,p.code] {
+            assert le32(bytes,cursor)==item.addr
+            assert le32(bytes,cursor+4)==item.size
+            cursor+=8
+            assert equal(bytes[cursor..cursor+item.size],elf[item.start..item.start+item.size])
+            for k in cursor..cursor+item.size { mut_sum = mut_sum^bytes[k] }
+            cursor+=item.size
+        }
+        let end = bytes.len()-33
+        assert end%16==15 && cursor<=end && end-cursor<16
+        for k in cursor..end { assert bytes[k]==0 }
+        assert bytes[end]==mut_sum
+        assert equal(sha256(bytes[0..end+1]),bytes[end+1..bytes.len()])
+    }
+}
+
+// All mutations use a temporary vector. Refusal must precede any output.
+fn reject(elf:[u8],pos:u64,value:u32) {
+    let b = Vec.with_capacity<u8>(elf.len())
+    for x in elf { b.push(x) }
+    for i in 0..4u64 { b[pos+i]=((value>>(i*8).to_u32())&255).to_u8() }
+    let out = std.bytes.Bytes.new()
+    assert !image(b,mut out)
+    assert out.is_empty()
+}
+
+test "truncation and malformed ELF headers" {
+    provide { std.sys.Host } {
+        let elf = std.sys.Fs.read(std.path.join(references(),"release.elf"))?
+        let out = std.bytes.Bytes.new()
+        for i in 0..elf.len() { assert !image(elf[0..i],mut out) }
+        assert out.is_empty()
+        reject(elf,0,0)
+        reject(elf,4,0x00010102)
+        reject(elf,4,0x00010201)
+        reject(elf,16,0x005e0001)
+        reject(elf,16,0x00b70002)
+        reject(elf,20,2)
+        reject(elf,28,0xffffffff)
+        reject(elf,32,0xfffffffc)
+        reject(elf,40,0)
+        reject(elf,44,0xffffffff)
+        reject(elf,48,0xffffffff)
+    }
+}
+
+test "reject wrong regions, entry, offsets and table identities" {
+    provide { std.sys.Host } {
+        let elf = std.sys.Fs.read(std.path.join(references(),"release.elf"))?
+        let sh = le32(elf,32)
+        let ph = le32(elf,28)
+        let data = sh+40
+        let code = sh+80
+        let strings = sh+40*le16(elf,50)
+        reject(elf,24,0x4037fffc)
+        reject(elf,24,0x40388000)
+        reject(elf,24,0x40380449)
+        reject(elf,ph+8,0)
+        reject(elf,ph+32+16,0)
+        reject(elf,sh+8,2)
+        reject(elf,data,0xffffffff)
+        reject(elf,data+4,8)
+        reject(elf,data+8,6)
+        reject(elf,data+12,0x3fc98004)
+        reject(elf,data+16,0xfffffffc)
+        reject(elf,data+20,0)
+        reject(elf,data+20,833)
+        reject(elf,code,le32(elf,data).to_u32())
+        reject(elf,code+8,2)
+        reject(elf,code+12,0x40388000)
+        reject(elf,code+16,0x1000)
+        reject(elf,code+20,0xfffffffc)
+        reject(elf,strings+16,0xffffffff)
+        reject(elf,strings+20,0)
+        reject(elf,sh+120+8,2)
+        let pc = le32(elf,code+16)+le32(elf,24)-IRAM
+        reject(elf,pc,0)
+    }
+}
+
+test "memory alias, output limit and physical overlaps" {
+    let p = Plan {
+        entry:IRAM,
+        data:Segment { addr:DRAM,start:52,size:4 },
+        code:Segment { addr:IRAM,start:56,size:LIMIT-80 }
+    }
+    assert image_length(p)==LIMIT
+    assert valid_plan(p)
+    p.code.size+=4
+    assert !valid_plan(p)
+    p.code.size=0x8004
+    assert !valid_plan(p)
+    p.code.size=4
+    p.data.size=0x8004
+    assert !valid_plan(p)
+    p.data.size=8
+    assert !valid_plan(p)
+    p.data.size=4
+    assert valid_plan(p)
+}
+
+test "SHA-256 one and two block known answers" {
+    let short:[u32;8] = [
+        0xba7816bf,0x8f01cfea,0x414140de,0x5dae2223,
+        0xb00361a3,0x96177a9c,0xb410ff61,0xf20015ad
+    ]
+    let long:[u32;8] = [
+        0x248d6a61,0xd20638b8,0xe5c02693,0x0c3e6039,
+        0xa33ce459,0x64ff2167,0xf6ecedd4,0x19db06c1
+    ]
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    for word in short { a.push_u32_be(word) }
+    for word in long { b.push_u32_be(word) }
+    assert equal(sha256("abc"),a)
+    assert equal(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),b)
+}
+
+test "section-only input and damaged image trailers" {
+    provide { std.sys.Host } {
+        let elf = std.sys.Fs.read(std.path.join(references(),"release.elf"))?
+        let expected = std.sys.Fs.read(std.path.join(references(),"release.bin"))?
+        for i in 28..32u64 { elf[i]=0 }
+        for i in 42..46u64 { elf[i]=0 }
+        let rebuilt = std.bytes.Bytes.new()
+        assert image(elf,mut rebuilt)
+        assert equal(rebuilt,expected)
+        let end = expected.len()
+        for i in [0u64,12,24,251,end-33,end-1] {
+            expected[i]=expected[i]^1
+            assert !equal(rebuilt,expected)
+            expected[i]=expected[i]^1
+        }
+        assert !equal(rebuilt,expected[0..end-1])
+    }
+}

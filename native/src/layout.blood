@@ -1,0 +1,79 @@
+namespace xt
+
+fn width(i:Ins)->u32 {
+    if i.kind=="label" {0} else if i.long {6} else if i.kind.ends_with(".n") {2} else {3}
+}
+
+fn position(mut img:Image)->bool {
+    let changed=true
+    while changed {
+        changed=false
+        let pc=img.pool.len().to_u32()*4
+        for n in 0..img.bodies.len() {
+            pc=(pc+3)&0xfffffffc
+            img.bodies[n].pos=pc
+            for k in 0..img.bodies[n].ins.len() {
+                img.bodies[n].ins[k].pc=pc
+                let inst=img.bodies[n].ins[k]
+                if inst.kind=="label" {img.bodies[n].labels[inst.label.to_u64()]=pc}
+                pc+=width(inst)
+            }
+        }
+        img.next=(pc+3)&0xfffffffc
+        if img.next>32768 {return false}
+        // Long conditional jumps use the opposite condition over a J.
+        for n in 0..img.bodies.len() {
+            for k in 0..img.bodies[n].ins.len() {
+                let i=img.bodies[n].ins[k]
+                if i.long || i.label==0 || i.kind=="label" || i.kind=="j" {continue}
+                let delta=img.bodies[n].labels[i.label.to_u64()].to_i32()-i.pc.to_i32()
+                if encode(i.kind,i.d,i.x,i.y,delta,i.pc)==ENCODE_ERROR {
+                    img.bodies[n].ins[k].long=true
+                    changed=true
+                }
+            }
+        }
+    }
+    true
+}
+fn append_op(mut code:std.bytes.Bytes,k:str,d:u32,x:u32,y:u32,imm:i32)->bool needs {std.sys.Stdio} {
+    let pc=code.len().to_u32()
+    let word=encode(k,d,x,y,imm,pc)
+    if word==ENCODE_ERROR {
+        std.sys.Stdio.eprintln("Invalid $k d=$d x=$x y=$y imm=$imm at $pc")
+        return false
+    }
+    code.push_u16_le((word&65535).to_u16())
+    if !k.ends_with(".n") {code.push_byte((word>>16).to_u8())}
+    true
+}
+fn output_code(img:Image,mut code:std.bytes.Bytes,mut symbols:std.bytes.Bytes,mut entry:u32)->bool needs {std.sys.Stdio} {
+    for value in img.pool {code.push_u32_le(value)}
+    for b in img.bodies {
+        while code.len()%4!=0 {code.push_byte(0)}
+        if code.len()!=b.pos.to_u64() {return false}
+        let start=0x40380000u32+b.pos
+        if b.name=="blood_entry" {entry=start}
+        symbols.push_str("${b.name} $start\n")
+        for i in b.ins {
+            if i.kind=="label" {continue}
+            if i.pc.to_u64()!=code.len() {return false}
+            let v=i.imm
+            if i.kind=="l32r" {v-=i.pc.to_i32()}
+            else if i.kind=="call8" {
+                let found=false
+                for other in img.bodies {
+                    if other.name==i.target {found=true;v=other.pos.to_i32()-i.pc.to_i32();break}
+                }
+                if !found {std.sys.Stdio.eprintln("Missing call ${i.target}");return false}
+            } else if i.label!=0 {
+                v=b.labels[i.label.to_u64()].to_i32()-i.pc.to_i32()
+            }
+            if i.long {
+                if !append_op(mut code,inverse(i.kind),i.d,i.x,0,6) || !append_op(mut code,"j",0,0,0,v-3) {return false}
+            } else if !append_op(mut code,i.kind,i.d,i.x,i.y,v) {return false}
+        }
+    }
+    while code.len()%4!=0 {code.push_byte(0)}
+    entry!=0 && code.len()==img.next.to_u64()
+}

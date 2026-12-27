@@ -1,0 +1,32 @@
+{
+  "elf_sha256": "1783015df026f589b20d8f84a92ec8dce9c40f77115bada221e14d384df13959",
+  "abi": "native",
+  "entry": "0x403801f8",
+  "adjusted_code_pointers": 0,
+  "emulator": "Linux user-mode QEMU Xtensa dc233c",
+  "guest_code_base": "0x380000",
+  "scope": "Four exported CPU routines with scripted inputs. No board boot, display I/O or timing.",
+  "iram_bytes": 10496,
+  "dram_bytes": 844,
+  "instructions_unchanged": true,
+  "packed_sha256": "aca067cf52ba6267b4f38bc6225830bfab003c3fd97545b7e7689ba19cae2f1d",
+  "functions": {
+    "step": "0x403811a8",
+    "inflate_masks": "0x40382760",
+    "dirty_tiles": "0x403814f4",
+    "paint_window": "0x4038182c"
+  },
+  "reference_elf_sha256": "e7a833a6f63df3b948c1e9e4c089c150d561d0dae5a42f04f5f942cc0b9599b3",
+  "states": 4188,
+  "controls_sha256": "60cb3dbb9b16b2ce128639ead101749b4d82e90e803ac34f66c3a393f8dadc61",
+  "mask_bytes": 47259,
+  "expanded_sha256": "b7a5d097728b32b7e3c868bc087e68b634e7cb6f37e7f340c740f0cec580a950",
+  "selectors": 4022,
+  "selectors_sha256": "357919f1047466662c788dcf1e6c193eb6dc09a4abdafdbca771bab1a5f14ddb",
+  "frames": 41,
+  "windows": 1230,
+  "frame_bytes": 434312,
+  "frames_sha256": "2334b50e0d4df77bcdc4f52230d81ac4666e66b952093538fc0e28a6e878ad84",
+  "host_replay_rectangles": 1638,
+  "round_face_reference_byte_comparison": "passed"
+}

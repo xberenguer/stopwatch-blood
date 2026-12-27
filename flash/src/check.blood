@@ -1,0 +1,62 @@
+namespace flash
+
+fn digest_ok(fd:i32, addr:u32, count:u32, expected:str) -> bool needs { std.os.Libc, std.sys.Clock } {
+    if expected.len()!=32 {return false}
+    let req=std.bytes.Bytes.with_capacity(16)
+    for item in [addr,count,0,0] {req.push_u32_le(item)}
+    let reply=std.bytes.Bytes.with_capacity(64)
+    let value=0u32
+    if !exchange(fd,19,req,0,3500,mut value,mut reply) || reply.len()!=32 {return false}
+    let want=std.bytes.of_str(expected)
+    for i in 0..32u64 {
+        let c=reply.view_of()[i]
+        if c>='A'&&c<='F' {c+=32}
+        if c!=want[i] {return false}
+    }
+    true
+}
+
+fn match_watch(fd:i32, profile:[str]) -> bool needs { std.os.Libc, std.sys.Clock } {
+    profile.len()==5 &&
+    digest_ok(fd,0,11504,digest_ascii()) &&
+    digest_ok(fd,0,32768,profile[1]) &&
+    digest_ok(fd,32768,4096,profile[2]) &&
+    digest_ok(fd,1101824,8192,profile[3]) &&
+    digest_ok(fd,2097152,20080,profile[4])
+}
+
+fn check_next(fd:i32, profile:[str])->bool needs {std.os.Libc,std.sys.Clock} {
+    profile.len()==5 &&
+    digest_ok(fd,0,11424,"76ed75e5dc323fc72f99efe67b8b5d6e") &&
+    digest_ok(fd,11424,864,"66cfbdfa8c4c4d1307b62d6b51a83c7a") &&
+    digest_ok(fd,32768,4096,profile[2]) &&
+    digest_ok(fd,1101824,8192,profile[3]) &&
+    digest_ok(fd,2097152,20080,profile[4])
+}
+
+fn guard_tail(fd:i32)->str needs {std.os.Libc,std.sys.Clock} {
+    let req=std.bytes.Bytes.with_capacity(16)
+    for item in [12288u32,20480,0,0] {req.push_u32_le(item)}
+    let reply=std.bytes.Bytes.with_capacity(64)
+    let v=0u32
+    if !exchange(fd,19,req,0,3500,mut v,mut reply) || reply.len()!=32 {return ""}
+    for c in reply.view_of() {
+        if !((c>='0' && c<='9') || (c>='a' && c<='f') || (c>='A' && c<='F')) {return ""}
+    }
+    std.text.from_utf8_slice(reply) ?? ""
+}
+fn valid_next(image:[u8])->bool {
+    image.len()==11424 && word(image,4)==0x403801f8 && word(image,24)==0x3fc98000 &&
+    word(image,28)==844 && word(image,876)==0x40380000 && word(image,880)==10496 &&
+    whole_hash(image)=="09cda43c397da46c14725472d68d5901132b5eb8eed75343814a20517586972b"
+}
+
+fn whole_hash(image:[u8])->str {
+    let bytes=sha256(image)
+    let text=std.bytes.Bytes.with_capacity(64)
+    for b in bytes.view_of() {
+        text.push_byte("0123456789abcdef".byte((b>>4).to_u64()))
+        text.push_byte("0123456789abcdef".byte((b&15).to_u64()))
+    }
+    std.text.from_utf8_slice(text) ?? ""
+}

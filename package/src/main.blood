@@ -1,0 +1,73 @@
+namespace s3pack
+
+fn append_segment(elf:[u8],s:Segment,mut dest:std.bytes.Bytes,xor:u8) -> u8 {
+    dest.push_u32_le(s.addr.to_u32())
+    dest.push_u32_le(s.size.to_u32())
+    let payload = elf[s.start..s.start+s.size]
+    dest.push_bytes(payload)
+    let checksum = xor
+    for value in payload { checksum = checksum ^ value }
+    checksum
+}
+
+fn image(elf:[u8],mut out:std.bytes.Bytes) -> bool {
+    let p = Plan {}
+    if !out.is_empty() || !read_elf(elf,mut p) { return false }
+    // Magic E9, two segments, DIO, 32 MB and 80 MHz.
+    out.push_u32_le(0x5f0202e9)
+    out.push_u32_le(p.entry.to_u32())
+    // ESP32-S3 extended header, WP disabled, chip 9, revision range
+    // 0..65535, reserved fields zero and appended SHA-256 enabled.
+    out.push_u32_le(0xee)
+    out.push_u32_le(9)
+    out.push_u32_le(0x00ffff00)
+    out.push_u32_le(0x01000000)
+    let sum = append_segment(elf,p.data,mut out,0xef)
+    let check = append_segment(elf,p.code,mut out,sum)
+    while out.len()%16!=15 { out.push_byte(0) }
+    out.push_byte(check)
+    let digest = sha256(out)
+    out.push_bytes(digest)
+    out.len()==image_length(p)
+}
+
+fn equal(a:[u8],b:[u8]) -> bool {
+    if a.len()!=b.len() { return false }
+    for k in 0..a.len() { if a[k]!=b[k] { return false } }
+    true
+}
+
+fn run(args:Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let check = args.len()>0 && args[0]=="--check"
+    let i = if check { 1u64 } else { 0u64 }
+    if args.len()!=i+2 || args[i]==args[i+1] {
+        std.sys.Stdio.eprintln("Run s3-pack SOURCE.elf OUT.bin or s3-pack --check SOURCE.elf REFERENCE.bin")
+        return 2
+    }
+    let elf = std.sys.Fs.read(args[i])?
+    let out = std.bytes.Bytes.with_capacity(LIMIT)
+    if !image(elf,mut out) {
+        std.sys.Stdio.eprintln("Rejected ELF or incompatible ESP32-S3 watch memory layout")
+        return 1
+    }
+    if check {
+        let reference = std.sys.Fs.read(args[i+1])?
+        if !equal(out,reference) {
+            std.sys.Stdio.eprintln("Generated ESP32-S3 image differs from the reference")
+            return 1
+        }
+        std.sys.Stdio.write_out("All ${out.len()} bytes match\n")?
+    } else {
+        std.sys.Fs.write(args[i+1],std.bytes.Bytes.into_vec(move out))?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try { run(std.os.args())? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Could not access the requested file")
+            1
+        }
+    }
+}

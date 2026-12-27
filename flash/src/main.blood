@@ -1,0 +1,91 @@
+namespace flash
+
+fn word(b:[u8],i:u64)->u32 {
+    b[i].to_u32() | (b[i+1].to_u32()<<8) | (b[i+2].to_u32()<<16) | (b[i+3].to_u32()<<24)
+}
+fn read_word(fd:i32,address:u32,mut result:u32) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let data=std.bytes.Bytes.with_capacity(4)
+    data.push_u32_le(address)
+    let reply=std.bytes.Bytes.with_capacity(64)
+    exchange(fd,10,data,0,1800,mut result,mut reply) && reply.is_empty()
+}
+fn guard(fd:i32) -> bool needs { std.os.Libc, std.sys.Clock,std.sys.Stdio } {
+    let reply=std.bytes.Bytes.with_capacity(64)
+    let value=0u32
+    let empty=std.bytes.Bytes.new()
+    if !exchange(fd,20,empty,0,1800,mut value,mut reply) || reply.len()!=20 || word(reply,12)!=9 || reply.view_of()[4]!=0 {return false}
+    let a=0u32
+    let b=0u32
+    let c=0u32
+    let d=0u32
+    if !read_word(fd,0x60007034,mut a) || !read_word(fd,0x60007038,mut b) || !read_word(fd,0x60007050,mut c) || !read_word(fd,0x60007058,mut d) {return false}
+    if ((a>>18)&7)!=0 || ((b>>20)&1)!=0 || ((c>>18)&7)!=2 || ((d>>23)&7)!=0 {return false}
+    let args=std.bytes.Bytes.with_capacity(24)
+    args.push_u32_le(0)
+    args.push_u32_le(0)
+    if !exchange(fd,13,args,0,1800,mut value,mut reply) || !reply.is_empty() {return false}
+    let params=std.bytes.Bytes.with_capacity(24)
+    for item in [0u32,33554432,65536,4096,256,65535] {params.push_u32_le(item)}
+    if !exchange(fd,11,params,0,1800,mut value,mut reply) || !reply.is_empty() {return false}
+    std.sys.Stdio.eprintln("ESP32-S3 rev 0.2 ROM downloader verified")
+    true
+}
+fn inspect(fd:i32,profile:[str],native:bool) -> bool needs { std.os.Libc,std.sys.Clock,std.sys.Stdio } {
+    if !sync_rom(fd) {std.sys.Stdio.eprintln("No complete ROM sync");return false}
+    if !guard(fd) {return false}
+    if native {
+        if !check_next(fd,profile) {return false}
+    } else if !match_watch(fd,profile) || !clean_tail(fd) {return false}
+    std.sys.Stdio.eprintln("Verified image, boot area, partition table, selector and inactive app")
+    true
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Port } {
+        let args=std.os.args()
+        if args.len()!=4 || (args[0]!="probe" && args[0]!="ram" && args[0]!="upgrade" && args[0]!="rollback") || !watch_port(args[1]) {std.sys.Stdio.eprintln("Usage  probe|ram|upgrade|rollback ttyACM0 PROFILE RELEASE.bin");return 2}
+        let name=args[1]
+        let text=std.sys.Fs.read_text(args[2]) ?? {return 2}
+        let profile=text.trim().split("\n")
+        let serial=std.sys.Fs.read_text("/sys/class/tty/$name/device/../serial") ?? ""
+        if profile.len()!=5 || serial.trim().is_empty() || profile[0]!=serial.trim() {return 2}
+        let image=std.sys.Fs.read(args[3]) ?? {return 2}
+        let forward=args[0]=="upgrade"
+        let back=args[0]=="rollback"
+        let native=valid_next(image)
+        let permitted=if args[0]=="ram" {approved_test(image)}
+            else if forward {native}
+            else if back {valid_image(image)}
+            else {native || valid_image(image)}
+        if !permitted {std.sys.Stdio.eprintln("Rejected release");return 2}
+        let path=std.bytes.Bytes.new()
+        path.push_str("/dev/$name")
+        path.push_byte(0)
+        let fd=Port.open_port(path,0xa0902)
+        if fd<0 {return 1}
+        defer {let _=Port.close_port(fd)}
+        let saved=[0u32;16]
+        if Port.control(fd,0x540c,mut saved)!=0 {return 1}
+        defer {let blank=[0u32];let _=Port.control(fd,0x540d,mut blank)}
+        if Port.control(fd,0x5401,mut saved)!=0 {return 1}
+        let raw=[0u32;16]
+        raw[2]=0x18b2
+        if Port.control(fd,0x5402,mut raw)!=0 {return 1}
+        defer {let _=Port.control(fd,0x5402,mut saved)}
+        let reset=true
+        defer {if reset {reboot(fd)}}
+        if !loader(fd) || !inspect(fd,profile,back || (native && !forward)) {std.sys.Stdio.eprintln("Device check failed");return 1}
+        if args[0]=="ram" && !ram_test(fd,image) {
+            std.sys.Stdio.eprintln("No complete RAM diagnostics.")
+            return 1
+        }
+        if (forward || back) && !install(fd,image,profile,forward) {
+            std.sys.Stdio.eprintln("Transfer or readback failed. Check ROM recovery before removing power.")
+            return 1
+        }
+        reboot(fd)
+        reset=false
+        if !at_entry(fd,native) {std.sys.Stdio.eprintln("Boot entry not observed");return 1}
+        std.sys.Stdio.eprintln(if native {"ROM boot reached native entry 0x403801f8"} else {"ROM boot reached release entry 0x40380448"})
+        0
+    }
+}

@@ -1,0 +1,37 @@
+namespace io
+
+// ESP32-S3 addresses checked against the peripheral access crate 0.36.0.
+// The lowering step implements each access as one volatile 32-bit operation.
+pub extern service Reg {
+    fn read(addr:u32) -> u32 = "read32"
+    fn write(addr:u32,value:u32) = "write32"
+}
+
+@c_fn("buttons",signal_safe: true)
+pub fn buttons() -> u32 needs { Reg } {
+    let gpio = Reg.read(0x6000403c)
+    // GPIO3 active high, GPIO0 active low. A single snapshot orders ties.
+    ((gpio >> 3) & 1) | (((gpio ^ 1) & 1) << 1)
+}
+
+@c_fn("now_us",signal_safe: true)
+pub fn now_us() -> u64 needs { Reg } {
+    // Latch SYSTIMER UNIT0, wait for VALID, retry a split read on change.
+    // Waveshare's 40 MHz crystal gives 16 ticks per microsecond.
+    Reg.write(0x60023004,0x40000000)
+    while Reg.read(0x60023004) & 0x20000000 == 0 {}
+    let lo = Reg.read(0x60023044)
+    loop {
+        let hi = Reg.read(0x60023040)
+        let again = Reg.read(0x60023044)
+        if lo == again { return ((hi.to_u64() << 32) | lo.to_u64()) >> 4 }
+        lo = again
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Reg } {
+        delay_us(5)
+        (buttons().to_u64() | now_us()).to_u8()
+    }
+}

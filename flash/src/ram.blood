@@ -1,0 +1,67 @@
+namespace flash
+
+fn approved_test(image:[u8])->bool {
+    if image.len()<11000 || image.len()>14000 {return false}
+    let sum=whole_hash(image)
+    sum=="1c51ae1dd9b002ef4ac1d8a2d4f182fb164847a6e16d185adc3339e7fede1859" ||
+    sum=="56131c8020c2c1e9e192905db261c20d9bb984714408fbb2988e067825688db6" ||
+    sum=="c89b7935c4598093b07c27f7cc6086af1abac33ed0c597b229a89189690a39e6" ||
+    sum=="2b6bc17b017d84f63523d8c87034f0b0943ffc57f7d226f4db9eee6a7b17addb"
+}
+
+fn segment(fd:i32,addr:u32,payload:[u8])->bool needs {std.os.Libc,std.sys.Clock} {
+    let n=payload.len().to_u32()
+    let count=(n+1023)/1024
+    let req=std.bytes.Bytes.with_capacity(1040)
+    let reply=std.bytes.Bytes.with_capacity(64)
+    let v=0u32
+    for arg in [n,count,1024,addr] {req.push_u32_le(arg)}
+    if !exchange(fd,5,req,0,2000,mut v,mut reply) || !reply.is_empty() {return false}
+    for seq in 0..count {
+        req.clear()
+        let len=std.num.min(n-1024*seq,1024u32)
+        for item in [len,seq,0,0] {req.push_u32_le(item)}
+        let sum=0xefu8
+        for i in 0..len {
+            let b=payload[(1024*seq+i).to_u64()]
+            sum=sum^b
+            req.push_byte(b)
+        }
+        if !exchange(fd,7,req,sum.to_u32(),2000,mut v,mut reply) || !reply.is_empty() {return false}
+    }
+    true
+}
+
+fn ram_test(fd:i32,image:[u8])->bool needs {std.os.Libc,std.sys.Clock,std.sys.Stdio} {
+    if !approved_test(image) || word(image,24)!=0x3fc98000 || word(image,28)!=844 ||
+       word(image,876)!=0x40380000 {return false}
+    let n=word(image,880).to_u64()
+    if 884+n>image.len() || !segment(fd,0x3fc98000,image[32..876]) ||
+       !segment(fd,0x40380000,image[884..884+n]) {return false}
+    let req=std.bytes.Bytes.new()
+    let reply=std.bytes.Bytes.new()
+    let result=0u32
+    req.push_u32_le(0)
+    req.push_u32_le(word(image,4))
+    if !exchange(fd,6,req,0,700,mut result,mut reply) {return false}
+    let until=std.sys.Clock.now()+6200000000
+    let line=std.bytes.Bytes.with_capacity(128)
+    let events=0u32
+    let chunk=[0u8;512]
+    while rom_ready(fd,std.os.POLLIN,until) {
+        let size=std.os.Libc.read(fd,mut chunk) ?? -1
+        if size<=0 {break}
+        for i in 0..size.to_u64() {
+            let c=chunk[i]
+            if c==10 {
+                let text=std.text.from_utf8_slice(line) ?? ""
+                if text.starts_with("BLOOD ") && text.len()==50 {
+                    std.sys.Stdio.eprintln(text)
+                    events+=1
+                }
+                line.clear()
+            } else if c!=13 && line.len()<128 {line.push_byte(c)}
+        }
+    }
+    events>0
+}

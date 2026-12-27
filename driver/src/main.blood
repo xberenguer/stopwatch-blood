@@ -1,0 +1,117 @@
+namespace wbuild
+
+// Invoke one program at a time with literal arguments and a private cache.
+// The host compiler only sees copied host packages, never watch sources.
+fn call(where:str,dir:str,args:[str]) -> bool needs {std.sys.Env,std.sys.Process} {
+    let cmd=std.sys.command(args[0])
+    for i in 1..args.len() {std.sys.arg(mut cmd,args[i])}
+    let env=Vec.new<str>()
+    for (key,val) in std.sys.Env.vars() {
+        if key!="XDG_CACHE_HOME" && key!="TMPDIR" && key!="BLOOD_THREADS" &&
+           key!="BLOOD_JOBS" && key!="BLOOD_OBJ_CACHE" {
+            env.push("$key=$val")
+        }
+    }
+    env.push("TMPDIR=$dir")
+    env.push("XDG_CACHE_HOME=$dir/cache")
+    env.push("BLOOD_THREADS=1")
+    env.push("BLOOD_JOBS=1")
+    env.push("BLOOD_OBJ_CACHE=0")
+    cmd.env=.Some(move env)
+    cmd.cwd=where.clone()
+    cmd.stderr=.Inherit
+    cmd.stdout=.Inherit
+    std.sys.timeout(mut cmd,120000000000)
+    let result=std.sys.Process.run(cmd) ?? {return false}
+    match result.status { .Code(n)=>n==0, _=>false }
+}
+
+fn build_tool(source:str,name:str,dir:str) -> bool
+ needs {std.sys.Env,std.sys.Process,std.sys.Fs} fails {std.sys.IoError} {
+    let work="$dir/$name-src"
+    std.sys.Fs.create_dir("$work")?
+    std.sys.Fs.create_dir("$work/src")?
+    std.sys.Fs.copy_file("$source/package.blood","$work/package.blood")?
+    let sources=std.sys.Fs.list("$source/src")?
+    for f in sources {
+        let file=f.name
+        if file.ends_with(".blood") {
+            std.sys.Fs.copy_file("$source/src/$file","$work/src/$file")?
+        }
+    }
+    let blood=std.sys.Env.var_non_empty("BLOOD") ?? "blood"
+    call(work,dir,[blood,"--db","$work/db","build","--release","--opt","z","-o","$dir/$name"])
+}
+
+// s3-pack validates the ELF layout, entry and image trailer. Cross-check
+// the entry against the native map and the first DRAM bytes against the
+// newly generated masks before publishing any file.
+fn matching(image:[u8],masks:[u8],symbols:str) -> bool {
+    if image.len()<32+masks.len() || masks.len()==0 {return false}
+    let entry=image[4].to_u32() | (image[5].to_u32()<<8) |
+        (image[6].to_u32()<<16) | (image[7].to_u32()<<24)
+    symbols.starts_with("blood_entry $entry\n") && std.bytes.eq(image[32..32+masks.len()],masks)
+}
+
+fn release(args:Vec<str>,dir:str) -> bool
+ needs {std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let project=args[0]
+    let assets=args[1]
+    let out=args[2]
+    let root="$project/source"
+    let src=["$project/font","$project/native","$project/package"]
+    let tools=["fontpack","native","s3-pack"]
+    for i in 0..tools.len() {
+        if !build_tool(src[i],tools[i],dir)? {
+            std.sys.Stdio.eprintln("Host build failed for ${tools[i]}")
+            return false
+        }
+    }
+    if !call(dir,dir,["$dir/fontpack",assets.clone(),"$dir/masks"]) {return false}
+    let masks=std.sys.Fs.read("$dir/masks")?
+    if !std.bytes.eq(masks,std.sys.Fs.read("$root/standard/masks.bin")?) {
+        std.sys.Stdio.eprintln("Generated paths differ from the selected rounded face")
+        return false
+    }
+    if !call(dir,dir,["$dir/native",root.clone(),"$dir/masks","$dir/release.elf","$dir/release.map"]) {
+        std.sys.Stdio.eprintln("Native watch compilation failed")
+        return false
+    }
+    if !call(dir,dir,["$dir/s3-pack","release.elf","release.bin"]) {return false}
+    if !call(dir,dir,["$dir/s3-pack","--check","release.elf","release.bin"]) {return false}
+    let image=std.sys.Fs.read("$dir/release.bin")?
+    let elf=std.sys.Fs.read("$dir/release.elf")?
+    let map=std.sys.Fs.read_text("$dir/release.map") ?? {return false}
+    if !matching(image,masks,map) {
+        std.sys.Stdio.eprintln("Image does not match the native map or the rounded face")
+        return false
+    }
+    if args.len()==4 && !std.bytes.eq(image,std.sys.Fs.read(args[3])?) {
+        std.sys.Stdio.eprintln("Image differs from the requested reference")
+        return false
+    }
+    // Each rename is atomic. Publish the image last.
+    std.sys.Fs.write_atomic("$out.elf",elf)?
+    std.sys.Fs.write_atomic("$out.map",std.bytes.of_str(map))?
+    std.sys.Fs.write_atomic(out,image)?
+    std.sys.Stdio.eprintln("Wrote ${image.len()} bytes to $out with $out.elf and $out.map")
+    true
+}
+
+pub fn main() -> u8 {
+    provide {std.sys.Host} {
+        let args=std.os.args()
+        if args.len()<3 || args.len()>4 || !args[0].starts_with("/") ||
+           !args[1].starts_with("/") || args[2].is_empty() {
+            std.sys.Stdio.eprintln("Run wbuild REPOSITORY_ROOT ABSOLUTE_ASSET_DIR OUTPUT.bin [REFERENCE.bin]")
+            return 2
+        }
+        let root=std.sys.temp_dir()
+        let id=std.sys.Process.pid()
+        let dir="$root/blood-watch-native-$id"
+        std.sys.Fs.create_dir_mode(dir,448) ?? {return 1}
+        defer {std.sys.Fs.remove_tree(dir) ?? ()}
+        let ok=release(args,dir) ?? {std.sys.Stdio.eprintln("Build file access failed");return 1}
+        if ok {0} else {1}
+    }
+}

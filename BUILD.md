@@ -1,0 +1,67 @@
+# Build the stopwatch
+
+Use ARM64 Linux with [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and its host build tools. These commands use Bash, a writable executable temporary directory and a local checkout of this repository. They do not open a USB port.
+
+## Try a button press
+
+The [button tests](examples/buttons.blood) pass timestamps in microseconds to the production state machine. A press must stay down for 12 milliseconds. Once it qualifies, timing starts at first contact. A bounce that ends one microsecond too soon leaves the stopwatch at zero.
+
+```sh
+export BLOOD="$(command -v blood)"
+root="$PWD"
+work=$(mktemp -d -t stopwatch.XXXXXXXX)
+export TMPDIR="$work" XDG_CACHE_HOME="$work/cache"
+export BLOOD_THREADS=1 BLOOD_JOBS=1 BLOOD_OBJ_CACHE=0
+cp -R source/firmware/controls "$work/watch"
+cp examples/buttons.blood "$work/watch/src/"
+(cd "$work/watch" && "$BLOOD" --db "$work/db-examples" test)
+```
+
+## Build the firmware
+
+Continue in the same shell. The five input files supply the original [glyph metrics](https://github.com/xberenguer/stopwatch/tree/4c846ae567f5aa6c38b00ee2beea99830cd27c75/assets). The font packer uses its own [stroke paths](font/src/paths.blood). If the reference is already checked out at that revision, set `ASSETS` to its absolute assets directory and skip the first three lines.
+
+```sh
+git clone --no-checkout https://github.com/xberenguer/stopwatch.git "$work/reference"
+git -C "$work/reference" checkout 4c846ae567f5aa6c38b00ee2beea99830cd27c75 -- assets
+export ASSETS="$work/reference/assets"
+(cd driver && "$BLOOD" --db "$work/db" build --release --opt z -o "$work/wbuild")
+"$work/wbuild" "$root" "$ASSETS" "$work/release.bin"
+sha256sum "$work/release.bin"
+```
+
+The [driver](driver/src/main.blood) regenerates and checks the font, compiles the watch, then writes `release.bin.elf`, `release.bin.map` and the ESP image `release.bin`. An optional fourth argument is a reference binary that must match before any output is published.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| masks.bin | 824 | `aca067cf52ba6267b4f38bc6225830bfab003c3fd97545b7e7689ba19cae2f1d` |
+| release.bin | 11,424 | `09cda43c397da46c14725472d68d5901132b5eb8eed75343814a20517586972b` |
+
+## Run the remaining checks
+
+```sh
+cp "$work/release.bin.elf" "$work/release.elf"
+export S3_TEST_DIR="$work"
+for unit in font native package; do
+  (cd "$unit" && "$BLOOD" --db "$work/db-$unit" test) || break
+done
+```
+
+The checks cover the 824-byte table, compiler parsing and encoding, image construction, and rejection of malformed inputs. See the [offline programming tests](flash/README.md#offline-tests) for a simulated upgrade and rollback.
+
+## Verification
+
+| Measurement | Result |
+| --- | --- |
+| Watch image | 10,496 bytes of instructions and constants, 844 bytes of initialized data, 84 bytes of ESP framing |
+| Flash footprint | Three 4 KiB sectors, including 864 bytes left erased |
+| Build on ARM64 Linux | 6.333 seconds, largest process 203.5 MiB peak RSS |
+| Controls | 4,188 samples matched the Rust reference |
+| Drawing | 4,022 strip selections, 47,259 decoded font bytes and 41 full frames matched the rounded Blood reference |
+| Watch on USB power | Flash readback passed and two restarts reached `0x403801f8` |
+
+The build measurement covers one single-core run in a RAM-backed workspace after the driver was built. It includes building the host utilities. The watch compiler emits Xtensa code without an external target assembler, linker or LLVM backend. The host compiler, Linux and libc remain external.
+
+[QEMU results](docs/checks.json) cover four routines with scripted inputs. A separate instrumented build in the watch’s RAM completed three short timer wakes and one full interval. The screenshots are emulated. These checks do not measure physical button feel, actual panel output, battery-only operation, cold startup, clock drift or current draw.
+
+The firmware is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the bootloader at offset zero. **Do not write it to an OTA slot or use it as a factory installer.** The [USB utility](flash/README.md) requires an existing verified installation and a device-specific profile.

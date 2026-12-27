@@ -1,0 +1,7 @@
+Package {
+    name: "bare"
+    entry: "bare.main"
+    toolchain: "0.0.22"
+    src: "src"
+    ffi: Ffi { symbols: ["step", "now_us", "buttons", "paint_window","dirty_tiles", "panel_init", "panel_hide", "panel_show", "panel_band", "inflate_masks", "battery_init", "battery_percent", "battery_only",  "read32", "write32",  "delay_us",  "blood_entry"] }
+}

@@ -1,0 +1,102 @@
+namespace watch
+
+// Fixed representation in the caller's 112-byte zeroed storage. Avoid
+// translating between options, enums and C records on every hardware poll.
+@repr(C)
+pub struct Sample { total:u64=0, lap:u64=0, laps:u32=0, flags:u32=0 }
+@repr(C)
+pub struct Key { changed:u64=0, raw:u32=0, stable:u32=0 }
+@repr(C)
+pub struct State {
+    left:Key = Key {}, right:Key = Key {},
+    bank:u64=0, start:u64=0, lap:u64=0, split:u64=0, held:u64=0, deadline:u64=0,
+    running:u32=0, screen:u32=0, holding:u32=0, laps:u32=0
+}
+priv const CAP:u64 = 359999990000
+
+@inline(never)
+fn edge(mut k:Key, down:u32, now:u64) -> bool {
+    // raw and stable are 0 unknown, 1 up and 2 down.
+    if k.raw != down {
+        if k.stable == 0 { k.stable = down }
+        k.raw = down
+        k.changed = now
+    }
+    if k.raw != k.stable && now >= k.changed && now-k.changed >= 12000 {
+        k.stable = down
+        return down == 2
+    }
+    false
+}
+
+@inline(never)
+fn elapsed(mut s:State, t:u64) -> u64 {
+    if s.running == 0 || t < s.start { return s.bank }
+    let delta = t-s.start
+    if delta < CAP-s.bank { return s.bank+delta }
+    s.running = 0
+    s.bank = CAP
+    CAP
+}
+
+@inline(never)
+fn press(mut s:State, large:bool, t:u64) {
+    if s.screen != 0 {
+        s.screen = 0
+        if !large { return }
+    }
+    let time = elapsed(mut s,t)
+    s.holding = 0
+    if large {
+        if s.running != 0 {
+            s.bank = time
+            s.running = 0
+        } else if time < CAP {
+            s.start = t
+            s.running = 1
+        }
+    } else if s.running != 0 {
+        s.lap = if time > s.split { time-s.split } else { 0 }
+        s.split = time
+        if s.laps < 0xffffffff { s.laps += 1 }
+    } else if time != 0 {
+        s.bank = 0
+        s.lap = 0
+        s.split = 0
+        s.laps = 0
+    } else {
+        s.holding = 1
+        s.held = t
+    }
+}
+
+@c_fn("step",signal_safe:true)
+pub fn step(mut s:State, now:u64, mask:u64, mut out:Sample) {
+    let small = ((mask >> 1) & 1).to_u32()
+    let a = edge(mut s.left,(mask & 1).to_u32()+1,now)
+    let b = edge(mut s.right,small+1,now)
+    let l = s.left.changed
+    let r = s.right.changed
+    if b && (!a || r < l) { press(mut s,false,r) }
+    if a { press(mut s,true,l) }
+    if a && b && r >= l { press(mut s,false,r) }
+    if s.screen == 0 {
+        if small == 0 { s.holding = 0 }
+        else if s.holding != 0 && now >= s.held && now-s.held >= 600000 {
+            s.holding = 0
+            s.screen = 4
+            s.deadline = std.num.min(s.held,18446744073708351615u64)+1200000
+        }
+    } else if small == 0 { s.screen = 2 }
+    else if s.screen == 4 && now >= s.deadline { s.screen = 6 }
+    out.total = elapsed(mut s,now)
+    out.lap = s.lap
+    out.laps = s.laps
+    out.flags = s.running | s.screen
+}
+pub fn main() -> u8 {
+    let state = State {}
+    let value = Sample {}
+    step(mut state,0,0,mut value)
+    value.flags.to_u8()
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "fontpack"
+    entry: "fontpack.main"
+    toolchain: "0.0.22"
+    src: "src"
+}

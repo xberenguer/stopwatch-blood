@@ -1,0 +1,184 @@
+namespace watch
+
+@repr(C)
+pub struct Rows { reserved:[u8;2048], window:u32 }
+@repr(C)
+pub struct Tile { words:[u16;7456] }
+@repr(C)
+pub struct Fonts { bytes:[u8;47259] }
+@repr(C)
+pub struct Sample { total:u64=0, lap:u64=0, laps:u32=0, flags:u32=0 }
+priv struct Label { buf:[u8;14]=[0u8;14] }
+
+// Write glyph indices directly. 0..9 are digits, 10 is the colon,
+// 11 the decimal point and 12 a space. Letter order is LAPRESTUM.
+@inline(never)
+priv fn clock(mut label:Label,us:u64) -> u32 {
+    let top=(us>>16).to_u32()
+    let low=((top%10000)<<16) | (us&65535).to_u32()
+    let cs=((top/10000)<<16) | (low/10000)
+    let n=if cs>=360000 { 11u32 } else { 8u32 }
+    let index=n
+    let v=cs
+    while index>0 {
+        let base=if index==n { 100u32 } else if index==2 { 100u32 } else { 60u32 }
+        let pair=v%base
+        v=v/base
+        index=index.wrapping_sub(2)
+        label.buf[index.to_u64()]=(pair/10).to_u8()
+        label.buf[(index+1).to_u64()]=(pair%10).to_u8()
+        if index==0 { break }
+        index=index.wrapping_sub(1)
+        label.buf[index.to_u64()]=if index==n-3 { 11u8 } else { 10u8 }
+    }
+    n
+}
+
+@inline(never)
+priv fn number(mut label:Label,value:u32,battery:bool) -> u32 {
+    let n=0u32
+    if !battery {
+        label.buf[0]=13
+        label.buf[1]=14
+        label.buf[2]=15
+        label.buf[3]=12
+        n=4
+    }
+    let pow=1u32
+    while value/pow>=10 { pow=pow.wrapping_mul(10) }
+    while pow!=0 {
+        label.buf[n.to_u64()]=(value/pow%10).to_u8()
+        n+=1
+        pow=pow/10
+    }
+    if battery { label.buf[n.to_u64()]=10
+        n+=1 }
+    n
+}
+
+@c_fn("dirty_tiles",signal_safe:true)
+pub fn dirty_tiles(previous:Sample,current:Sample) -> u32 {
+    let old=Label {}
+    let new=Label {}
+    let n=clock(mut new,current.total)
+    if n!=clock(mut old,previous.total) { return 0x1fffff0 }
+    // Low 5 bits = first tile. Upper bits = number of tiles minus one.
+    // These spans follow the original large and compact glyph advances.
+    let codes:[u8]=if n==11 { "DF I, OQ TV" } else { "dg kn ru" }
+    let result=0u32
+    for i in 0..n {
+        if new.buf[i.to_u64()]!=old.buf[i.to_u64()] {
+            let v=codes[i.to_u64()].to_u32()
+            result=result | (((1u32<<((v>>5)+1))-1)<<(v&31))
+        }
+    }
+    result
+}
+
+@inline(never)
+priv fn literal(mut label:Label,code:u32) -> u32 {
+    let n=0u32
+    let v=code
+    while v>0 {
+        label.buf[n.to_u64()]=(v&31).to_u8()
+        n+=1
+        v=v>>5
+    }
+    n
+}
+
+@inline(never)
+priv fn text(mut tile:Tile,fonts:Fonts,geometry:u32,value:Label,n:u32,layout:u32) {
+    let base=geometry & 65535
+    let origin=geometry>>16
+    let tone=layout>>19
+    let baseline=(layout>>10)&511
+    let center=layout&1023
+    let width=0u32
+    for i in 0..n {
+        let m=base.wrapping_add(value.buf[i.to_u64()].to_u32()*7)
+        width=width.wrapping_add(fonts.bytes[m.wrapping_add(4).to_u64()].to_u32())
+    }
+    let left=center.wrapping_sub(width>>1)
+    let shade=tone
+    let masks=base.wrapping_add(if base==0 { 78u32 } else { 155u32 })
+    for i in 0..n {
+        let glyph=value.buf[i.to_u64()].to_u32()
+        let m=base.wrapping_add(glyph*7)
+        let start=left
+        left=left.wrapping_add(fonts.bytes[m.wrapping_add(4).to_u64()].to_u32())
+        if glyph==11 && tone==242 { shade=148 }
+        if start>=origin.wrapping_add(16) || left<=origin || glyph==12 { continue }
+        let w=fonts.bytes[m.wrapping_add(2).to_u64()].to_u32()
+        let h=fonts.bytes[m.wrapping_add(3).to_u64()].to_u32()
+        let top=fonts.bytes[m.wrapping_add(5).to_u64()].to_u32()
+        let data=masks.wrapping_add(fonts.bytes[m.wrapping_add(6).to_u64()].to_u32()).wrapping_add(fonts.bytes[m.wrapping_add(7).to_u64()].to_u32()<<8)
+        let first=std.num.max(start,origin)
+        let end=std.num.min(start.wrapping_add(w),origin.wrapping_add(16))
+        for x in first..end {
+            let row=x.wrapping_sub(origin).wrapping_mul(466)
+            let dst=row.wrapping_add(721).wrapping_sub(baseline).wrapping_sub(top)
+            let idx=x.wrapping_sub(start)
+            for y in 0..h {
+                let packed=fonts.bytes[data.wrapping_add(idx>>1).to_u64()].to_u32()
+                let alpha=if idx&1==0 { packed>>4 } else { packed&15 }
+                let l=shade.wrapping_mul(alpha)/15
+                let rgb=((l>>3)<<11) | ((l>>2)<<5) | (l>>3)
+                tile.words[dst.wrapping_sub(y).to_u64()]=((rgb>>8)|((rgb&255)<<8)).to_u16()
+                idx=idx.wrapping_add(w)
+            }
+        }
+    }
+}
+
+@c_fn("paint_window",signal_safe:true)
+pub fn paint_window(rows:Rows,mut tile:Tile,fonts:Fonts,sample:Sample,battery:i32) {
+    for block in 0..3728u32 {
+        let offset=(block<<1).to_u64()
+        tile.words[offset]=0
+        tile.words[offset+1]=0
+    }
+    if rows.window>=30 { return }
+    let origin=rows.window<<4
+    let window=origin<<16
+    let label=Label {}
+    if battery>=0 {
+        if origin>=144 && origin<=320 {
+            let n=number(mut label,battery.to_u32(),true)
+            text(mut tile,fonts,window,label,n,(58u32<<19)|(244u32<<10)|233)
+        }
+        return
+    }
+    let n=clock(mut label,sample.total)
+    let compact=n==11
+    text(mut tile,fonts,window|(if compact { 2676u32 } else { 17747u32 }),label,n,(242u32<<19)|(if compact { 253u32<<10 } else { 262u32<<10 })|233)
+    let running=sample.flags&1!=0
+    let zero=sample.total==0
+    if origin>=80 && origin<224 {
+        // PAUSE, START, RESUME
+        let action=if running { 0x11951cfu32 } else if zero { 0x1383a72u32 } else { 0x235a4a30u32 }
+        let k=literal(mut label,action)
+        text(mut tile,fonts,window|16458,label,k,(108u32<<19)|(118u32<<10)|155)
+    }
+    if origin>=224 && origin<384 {
+        // LAP, RESET
+        let secondary=if running { 0x3dcdu32 } else { 0x138ca30u32 }
+        let k=literal(mut label,secondary)
+        text(mut tile,fonts,window|16458,label,k,((if zero { 58u32 } else { 108u32 })<<19)|(118u32<<10)|311)
+    }
+    if sample.laps!=0 && origin>=64 && origin<400 {
+        let count=number(mut label,sample.laps,false)
+        text(mut tile,fonts,window|16458,label,count,(88u32<<19)|(325u32<<10)|233)
+        let lap=clock(mut label,sample.lap)
+        text(mut tile,fonts,window|44791,label,lap,(158u32<<19)|(356u32<<10)|233)
+    }
+}
+
+pub fn main() -> u8 {
+    let rows=Rows { reserved:[0u8;2048],window:0 }
+    let tile=Tile { words:[0u16;7456] }
+    let fonts=Fonts { bytes:[0u8;47259] }
+    paint_window(rows,mut tile,fonts,Sample {},-1)
+    let _=dirty_tiles(Sample {},Sample {})
+    0
+}

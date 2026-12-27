@@ -1,0 +1,38 @@
+namespace flash
+
+// A bounded transition between two verified releases. Only the release's first
+// three flash sectors are in scope. Padding after either image must be erased.
+fn clean_tail(fd:i32)->bool needs { std.os.Libc, std.sys.Clock } {
+    digest_ok(fd,11504,784,"d32e1dffc8a7c7cc82786c2ea1eee516")
+}
+
+fn install(fd:i32,image:[u8],profile:[str],forward:bool) -> bool needs {std.os.Libc,std.sys.Clock,std.sys.Stdio} {
+    if forward {
+        if !valid_next(image) || !match_watch(fd,profile) || !clean_tail(fd) {return false}
+    } else if !valid_image(image) || !check_next(fd,profile) {return false}
+    let preserved=guard_tail(fd)
+    if preserved.len()!=32 {return false}
+    let reply=std.bytes.Bytes.with_capacity(64)
+    let value=0u32
+    let data=std.bytes.Bytes.with_capacity(1040)
+    for item in [12288u32,12,1024,0,0] {data.push_u32_le(item)}
+    if !exchange(fd,2,data,0,12000,mut value,mut reply) || !reply.is_empty() {return false}
+    for seq in 0..12u32 {
+        data.clear()
+        for item in [1024u32,seq,0,0] {data.push_u32_le(item)}
+        let sum=0xefu8
+        for j in 0..1024u64 {
+            let i=seq.to_u64()*1024+j
+            let b=if i<image.len() {image[i]} else {255u8}
+            sum=sum^b
+            data.push_byte(b)
+        }
+        if !exchange(fd,3,data,sum.to_u32(),4000,mut value,mut reply) || !reply.is_empty() {return false}
+    }
+    if guard_tail(fd)!=preserved {return false}
+    if forward {
+        if !check_next(fd,profile) {return false}
+    } else if !match_watch(fd,profile) || !clean_tail(fd) {return false}
+    std.sys.Stdio.eprintln("Wrote twelve 1024-byte blocks and verified all six readback ranges")
+    true
+}

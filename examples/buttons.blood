@@ -1,0 +1,45 @@
+namespace watch
+
+test "the stopwatch counts from the first contact" {
+    let s = State {}
+    let face = Sample {}
+    step(mut s, 0, 0, mut face)
+    step(mut s, 1000, 1, mut face)
+    step(mut s, 12999, 1, mut face)
+    assert face.flags == 0
+    step(mut s, 13000, 1, mut face)
+    assert face.flags == 1
+    assert face.total == 12000
+}
+
+test "a short bounce never starts the clock" {
+    let s = State {}
+    let face = Sample {}
+    step(mut s, 0, 0, mut face)
+    step(mut s, 1000, 1, mut face)
+    step(mut s, 12999, 0, mut face)
+    step(mut s, 30000, 0, mut face)
+    assert face.flags == 0
+    assert face.total == 0
+}
+
+test "each lap begins at the previous split" {
+    let s = State {}
+    let face = Sample {}
+    step(mut s, 0, 0, mut face)
+    step(mut s, 1000, 1, mut face)
+    step(mut s, 13000, 1, mut face)
+    step(mut s, 14000, 0, mut face)
+    step(mut s, 26000, 0, mut face)
+    step(mut s, 1001000, 2, mut face)
+    step(mut s, 1013000, 2, mut face)
+    assert face.laps == 1
+    assert face.lap == 1000000
+    step(mut s, 1014000, 0, mut face)
+    step(mut s, 1026000, 0, mut face)
+    step(mut s, 3501000, 2, mut face)
+    step(mut s, 3513000, 2, mut face)
+    assert face.laps == 2
+    assert face.lap == 2500000
+    assert face.total == 3512000
+}

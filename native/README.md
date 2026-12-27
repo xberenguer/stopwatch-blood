@@ -1,0 +1,9 @@
+# Stopwatch-specific Blood backend
+
+This ARM64 Linux host tool emits actual Xtensa instructions from the seven watch source packages. It reads the existing 824-byte font table as raw data. The production driver regenerates the table first. The compiler performs no subprocess calls and requires no external target assembler or linker.
+
+The [parser](src/parse.blood) recognizes the declarations and expressions used by the watch. The [lowerer](src/lower.blood) translates the tree into virtual registers, using pairs for wide values and slice arguments. It generates explicit checks for indexing. [Optimization](src/optimize.blood) folds constants, removes dead values and shares peripheral base addresses. [Allocation](src/alloc.blood) solves backwards liveness, keeps call-live values in saved registers or stack slots and prefers the argument registers where possible. [Selection](src/select.blood) uses the Xtensa windowed ABI internally with six packed words, including custom wide-argument conventions for this closed program. [Layout](src/layout.blood) resolves calls and expands long branches. The [encoder](src/encode.blood) writes the little-endian instruction bytes and the [ELF writer](src/write_elf.blood) creates the two load segments.
+
+This restricted backend has no general runtime, allocator, exception service or arbitrary-library support. It trusts the reviewed watch packages and uses a fixed memory map. It does not implement full Blood semantics for unrelated programs. A compiler change must be verified against the reference controls and renderer before testing hardware.
+
+The encoder matched 16,124 GNU test encodings during development. The independent emulator evaluated the actual machine code for the selected controls, font and drawing routines. The diagnostic versions exercised startup, USB and RTC wake on the watch.

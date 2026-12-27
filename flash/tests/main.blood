@@ -1,0 +1,195 @@
+namespace flash
+
+fn word(b:[u8],i:u64)->u32 {field(b,i)}
+
+// The only fixture-specific OS primitive is an anonymous local socket pair.
+// It holds the expected request sequence. No production port or transport
+// module belongs in this package, and the script never transmits commands.
+pub extern service Sim {
+    fn pair(family:i32, kind:i32, protocol:i32, @ptr mut fds:[i32]) -> i32 = "socketpair"
+}
+
+priv const TIMEOUT:u8 = 1
+priv const MISMATCH:u8 = 2
+priv const SHORT:u8 = 3
+priv const EXTRA:u8 = 4
+priv const CAPS:u8 = 5
+
+fn field(data:[u8],p:u64) -> u32 {
+    data[p].to_u32() | (data[p+1].to_u32()<<8) |
+        (data[p+2].to_u32()<<16) | (data[p+3].to_u32()<<24)
+}
+
+fn check_start(data:[u8],sum:u32) -> bool {
+    data.len()==20 && sum==0 && field(data,0)==12288 && field(data,4)==12 &&
+    field(data,8)==1024 && field(data,12)==0 && field(data,16)==0
+}
+
+fn check_block(data:[u8],seq:u32,sum:u32,expected:[u8]) -> bool {
+    if data.len()!=1040 || seq>=12 || expected.len()!=1024 { return false }
+    if field(data,0)!=1024 || field(data,4)!=seq || field(data,8)!=0 || field(data,12)!=0 { return false }
+    if !std.bytes.eq(data[16..1040],expected) { return false }
+    let xor = 0xefu32
+    for byte in expected { xor=xor^byte.to_u32() }
+    sum==xor
+}
+
+// Read one scripted record per exchange and assert the *entire* command.
+// Unknown or reordered commands must fail even on paths expecting failure.
+fn exchange(fd:i32,op:u32,payload:[u8],checksum:u32,timeout_ms:u32,
+            mut value:u32,mut reply:std.bytes.Bytes) -> bool needs { std.os.Libc, std.sys.Clock } {
+    // The virtual clock is frozen. Faults model the exchange return value
+    // directly. Actual deadline handling has separate transport tests.
+    assert std.sys.Clock.now()==0
+    value=0
+    reply.clear()
+    let packet=[0u8;1026]
+    let n=std.os.Libc.read(fd,mut packet) ?? 0
+    assert n==2 || n==1026
+    let step=packet[0].to_u64()
+    let fault=packet[1]
+    assert step<22
+    if step==9 {
+        assert op==2 && n==2 && timeout_ms==12000
+        assert check_start(payload,checksum)
+    } else if step>=10 && step<=21 {
+        assert op==3 && n==1026 && timeout_ms==4000
+        assert check_block(payload,(step-10).to_u32(),checksum,packet[2..1026])
+    } else {
+        assert op==19 && n==2 && timeout_ms==3500 && checksum==0
+        let index=step
+        let addr=[0u32,0,32768,1101824,2097152,11504,12288,0,11424]
+        let size=[11504u32,32768,4096,8192,20080,784,20480,11424,864]
+        assert payload.len()==16
+        assert field(payload,0)==addr[index] && field(payload,4)==size[index]
+        assert field(payload,8)==0 && field(payload,12)==0
+        if fault==TIMEOUT {return false}
+        let answers=[
+            "105b80ddb28ec642048d9152114ec263",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "cccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddd",
+            "d32e1dffc8a7c7cc82786c2ea1eee516",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "76ed75e5dc323fc72f99efe67b8b5d6e",
+            "66cfbdfa8c4c4d1307b62d6b51a83c7a"
+        ]
+        let end=if fault==SHORT {31u64} else {32u64}
+        for i in 0..end {
+            let c=answers[index].byte(i)
+            if fault==CAPS && c>='a' && c<='f' { c-=32 }
+            if fault==MISMATCH && step==6 && i==31 { c=103 } else if fault==MISMATCH && i==31 {c=if c=='0' {'1'} else {'0'}}
+            reply.push_byte(c)
+        }
+    }
+    if fault==EXTRA {reply.push_byte(0)}
+    fault!=TIMEOUT
+}
+
+// SOCK_SEQPACKET preserves record boundaries. The sentinel after the final
+// expected operation detects requests skipped by an early or incorrect exit.
+fn order(forward:bool,k:u64)->u64 {
+    let up=[0u64,1,2,3,4,5,6,9,10,11,12,13,14,15,16,17,18,19,20,21,6,7,8,2,3,4]
+    let down=[7u64,8,2,3,4,6,9,10,11,12,13,14,15,16,17,18,19,20,21,6,0,1,2,3,4,5]
+    if forward {up[k]} else {down[k]}
+}
+
+fn exercise(forward:bool,image:[u8],profile:[str],count:u64,fault:u8,want:bool)
+ -> bool needs { Sim, std.os.Libc } {
+    let fds=[0i32;2]
+    if Sim.pair(1,5|std.os.O_NONBLOCK,0,mut fds)!=0 {return false}
+    let host=fds[0]
+    let peer=fds[1]
+    defer {std.os.close_quiet(std.os.from_raw(host))}
+    defer {std.os.close_quiet(std.os.from_raw(peer))}
+    for round in 0..count {
+        let step=order(forward,round)
+        let record=std.bytes.Bytes.with_capacity(1026)
+        record.push_byte(step.to_u8())
+        record.push_byte(if round+1==count || fault==CAPS {fault} else {0u8})
+        if step>=10 && step<=21 {
+            let lo=1024*(step-10)
+            let hi=std.num.min(lo+1024,image.len())
+            record.push_bytes(image[lo..hi])
+            while record.len()<1026 {record.push_byte(255)}
+        }
+        if (std.os.Libc.write(peer,record) ?? 0) != record.len().to_i64() {return false}
+    }
+    if (std.os.Libc.write(peer,[0xfeu8]) ?? 0) != 1 {return false}
+    let ok=provide { std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        install(host,image,profile,forward)
+    }
+    let finish=[0u8;2]
+    let n=std.os.Libc.read(host,mut finish) ?? 0
+    ok==want && n==1 && finish[0]==0xfe
+}
+
+fn simulated(forward:bool,image:[u8]) -> u64 needs { Sim, std.os.Libc } {
+    let profile=["synthetic-identity",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccccccccccccc","dddddddddddddddddddddddddddddddd"]
+    assert exercise(forward,image,profile,26,0,true)
+    assert exercise(forward,image,profile,26,CAPS,true)
+    let total=2u64
+    for step in 0..26u64 {
+        assert exercise(forward,image,profile,step+1,TIMEOUT,false)
+        assert exercise(forward,image,profile,step+1,EXTRA,false)
+        total+=2
+        if order(forward,step)<9 {
+            assert exercise(forward,image,profile,step+1,MISMATCH,false)
+            assert exercise(forward,image,profile,step+1,SHORT,false)
+            total+=2
+        }
+    }
+    assert exercise(forward,image[0..image.len()-1],profile,0,0,false)
+    assert exercise(forward,image,profile[0..4],0,0,false)
+    let bad=["synthetic-identity","short",profile[2].clone(),profile[3].clone(),profile[4].clone()]
+    if forward {assert exercise(forward,image,bad,1,0,false)}
+    let bins=std.bytes.Bytes.new()
+    bins.push_bytes(image)
+    let changed=std.bytes.Bytes.into_vec(move bins)
+    changed[6000]=changed[6000]^1
+    assert exercise(forward,changed,profile,0,0,false)
+    total+(if forward {4u64} else {3})
+}
+
+fn check_bounds() -> u64 {
+    let raw=std.bytes.Bytes.new()
+    for v in [12288u32,12,1024,0,0] {raw.push_u32_le(v)}
+    let req=std.bytes.Bytes.into_vec(move raw)
+    assert check_start(req,0)
+    for at in [0u64,4,8,12,16] {
+        req[at]=1
+        assert !check_start(req,0)
+        req[at]=if at==4 {12u8} else {0u8}
+    }
+    let packet=[0u8;1040]
+    let zero=[0u8;1024]
+    packet[1]=4
+    packet[4]=11
+    assert check_block(packet,11,0xef,zero)
+    assert !check_block(packet,10,0xef,zero)
+    assert !check_block(packet,11,0xee,zero)
+    assert !check_block(packet[0..1039],11,0xef,zero)
+    packet[4]=12
+    assert !check_block(packet,12,0xef,zero)
+    packet[4]=11
+    packet[1039]=1
+    assert !check_block(packet,11,0xef,zero)
+    10
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Sim } {
+        let root=std.sys.Env.var("S3_TEST_DIR") ?? "."
+        let img=std.sys.Fs.read(std.path.join(root,"release.bin")) ?? {return 2}
+        if !valid_image(img) {return 2}
+        let new=std.sys.Fs.read(std.path.join(root,"native.bin")) ?? {return 2}
+        if !valid_next(new) {return 2}
+        let cases=simulated(true,new)+simulated(false,img)
+        let guards=check_bounds()
+        std.sys.Stdio.eprintln("Offline program checks passed ($cases simulated runs, $guards boundary checks)")
+        0
+    }
+}

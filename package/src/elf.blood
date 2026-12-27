@@ -1,0 +1,134 @@
+namespace s3pack
+
+// Fixed SRAM windows from the watch's standalone linker layout.
+priv const DRAM:u64 = 0x3fc98000
+priv const IRAM:u64 = 0x40380000
+priv const ALIAS:u64 = 0x006f0000
+priv const LIMIT:u64 = 0x7000
+
+@derive(Copy)
+priv struct Segment {
+    addr:u64 = 0
+    start:u64 = 0
+    size:u64 = 0
+}
+
+@derive(Copy)
+priv struct Plan {
+    entry:u64 = 0
+    data:Segment = Segment {}
+    code:Segment = Segment {}
+}
+
+// Promote ELF32 fields before arithmetic. Sums of file offsets, lengths
+// and bounded table indices fit in u64 without wrapping.
+fn le16(b:[u8],i:u64) -> u64 {
+    b[i].to_u64() | (b[i+1].to_u64()<<8)
+}
+
+fn le32(b:[u8],i:u64) -> u64 {
+    le16(b,i) | (le16(b,i+2)<<16)
+}
+
+fn disjoint(a:u64,an:u64,b:u64,bn:u64) -> bool {
+    a+an<=b || b+bn<=a
+}
+
+fn image_length(p:Plan) -> u64 {
+    // Header plus two segment descriptors, at least one checksum byte,
+    // rounded up to 16 bytes, followed by the 32-byte validation hash.
+    ((40+p.data.size+p.code.size)/16+1)*16+32
+}
+
+fn valid_plan(p:Plan) -> bool {
+    if p.data.size==0 || p.code.size==0 || (p.data.size|p.code.size)&3!=0 { return false }
+    if p.code.addr<IRAM || p.data.addr<DRAM { return false }
+    if p.code.addr-ALIAS+p.code.size>p.data.addr { return false }
+    if p.code.addr!=IRAM || p.data.addr!=DRAM { return false }
+    if p.data.addr+p.data.size>0x3fca0000 || p.code.addr+p.code.size>IRAM+0x8000 { return false }
+    if p.entry%4!=0 || p.entry<p.code.addr || p.entry+3>p.code.addr+p.code.size { return false }
+    if !disjoint(p.data.start,p.data.size,p.code.start,p.code.size) { return false }
+    image_length(p)<=LIMIT
+}
+
+fn named(table:[u8],pos:u64,name:str) -> bool {
+    if pos+name.len()>=table.len() || table[pos+name.len()]!=0 { return false }
+    for k in 0..name.len() { if table[pos+k]!=name.byte(k) { return false } }
+    true
+}
+
+fn load_matches(b:[u8],i:u64,s:Segment,flags:u64) -> bool {
+    le32(b,i+4)==s.start && le32(b,i+8)==s.addr && le32(b,i+12)==s.addr &&
+        le32(b,i+16)==s.size && le32(b,i+20)==s.size && le32(b,i+24)==flags
+}
+
+fn read_elf(b:[u8],mut p:Plan) -> bool {
+    if b.len()<52 || le32(b,0)!=0x464c457f || b[4]!=1 || b[5]!=1 || b[6]!=1 { return false }
+    if le16(b,16)!=2 || le16(b,18)!=94 || le32(b,20)!=1 || le16(b,40)!=52 { return false }
+    let ph = le32(b,28)
+    let sh = le32(b,32)
+    let loads = le16(b,44)
+    let count = le16(b,48)
+    let names = le16(b,50)
+    if le16(b,46)!=40 || count<4 || names==0 || names>=count { return false }
+    if sh<52 || sh+count*40>b.len() { return false }
+    if loads>0 {
+        if le16(b,42)!=32 || ph<52 || ph+loads*32>b.len() { return false }
+        if !disjoint(ph,loads*32,sh,count*40) { return false }
+    }
+    let pool = sh+names*40
+    if le32(b,pool+4)!=3 || le32(b,pool+8)!=0 { return false }
+    let strtab = le32(b,pool+16)
+    let n = le32(b,pool+20)
+    if n==0 || strtab+n>b.len() { return false }
+    let table = b[strtab..strtab+n]
+    if table[0]!=0 || table[n-1]!=0 { return false }
+    p.entry = le32(b,24)
+    for k in 0..count {
+        let at = sh+k*40
+        let name = le32(b,at)
+        let kind = le32(b,at+4)
+        let flags = le32(b,at+8)
+        let addr = le32(b,at+12)
+        let start = le32(b,at+16)
+        let size = le32(b,at+20)
+        if name>=n || (kind!=8 && start+size>b.len()) { return false }
+        if k==0 {
+            if kind!=0 || flags!=0 || name!=0 || size!=0 { return false }
+            continue
+        }
+        let data = named(table,name,".dram")
+        let code = named(table,name,".iram")
+        if !data && !code {
+            if flags&2!=0 { return false }
+            continue
+        }
+        if kind!=1 || size==0 || start<52 || start%4!=0 { return false }
+        if !disjoint(start,size,sh,count*40) || !disjoint(start,size,strtab,n) { return false }
+        if loads>0 && !disjoint(start,size,ph,loads*32) { return false }
+        if data {
+            if p.data.size!=0 || flags!=2 { return false }
+            p.data = Segment { addr:addr,start:start,size:size }
+        } else {
+            if p.code.size!=0 || flags!=6 { return false }
+            p.code = Segment { addr:addr,start:start,size:size }
+        }
+    }
+    if !valid_plan(p) { return false }
+    // The compiler's windowed entry instruction must begin the first frame.
+    let pc = p.code.start+p.entry-p.code.addr
+    if b[pc]!=0x36 || b[pc+1]&15!=1 { return false }
+    if loads>0 {
+        let data = false
+        let code = false
+        for k in 0..loads {
+            let at = ph+k*32
+            if le32(b,at)!=1 { continue }
+            if !data && load_matches(b,at,p.data,4) { data=true }
+            else if !code && load_matches(b,at,p.code,5) { code=true }
+            else { return false }
+        }
+        if !data || !code { return false }
+    }
+    true
+}

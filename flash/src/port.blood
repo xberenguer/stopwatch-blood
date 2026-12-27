@@ -1,0 +1,61 @@
+namespace flash
+
+// Linux AArch64. Kernel termios (TCGETS/TCSETS) has four flag words,
+// a line byte, and nineteen control bytes. The buffer is deliberately larger.
+pub extern service Port {
+    fn open_port(@ptr path:[u8], flags:i32) -> i32 = "open"
+    fn close_port(fd:i32) -> i32 = "close"
+    fn control(fd:i32, command:u64, @ptr mut buf:[u32]) -> i32 = "ioctl"
+    fn flush(fd:i32, which:i32) -> i32 = "tcflush"
+    fn wait(us:u32) -> i32 = "usleep"
+}
+
+fn line(fd:i32, pin:u32, on:bool) -> bool needs { Port } {
+    let value=[pin]
+    Port.control(fd,if on {0x5416} else {0x5417},mut value)==0
+}
+
+fn loader(fd:i32) -> bool needs { Port } {
+    // USB Serial/JTAG uses a BOOT and EN transition sequence.
+    if !line(fd,4,false) || !line(fd,2,false) || Port.wait(100000)!=0 {return false}
+    if !line(fd,2,true) || !line(fd,4,false) || Port.wait(100000)!=0 {return false}
+    if !line(fd,4,true) || !line(fd,2,false) || !line(fd,4,true) || Port.wait(100000)!=0 {return false}
+    if !line(fd,2,false) || !line(fd,4,false) || Port.wait(300000)!=0 {return false}
+    Port.flush(fd,0)==0
+}
+
+fn reboot(fd:i32) needs { Port } {
+    let _=line(fd,2,false)
+    let _=line(fd,4,true)
+    let _=Port.wait(200000)
+    let _=line(fd,4,false)
+    let _=Port.wait(200000)
+}
+
+fn watch_port(name:str) -> bool needs { std.sys.Fs } {
+    let num=name.strip_prefix("ttyACM") ?? ""
+    if num.is_empty() || num.len()>3 {return false}
+    for c in std.bytes.of_str(num) {if c<'0'||c>'9' {return false}}
+    let root="/sys/class/tty/$name/device/.."
+    let vid=std.sys.Fs.read_text("$root/idVendor") ?? ""
+    let pid=std.sys.Fs.read_text("$root/idProduct") ?? ""
+    vid.trim()=="303a" && pid.trim()=="1001"
+}
+
+// Only consume the fixed ROM marker. Keep serial contents off disk.
+fn at_entry(fd:i32,native:bool)->bool needs {std.os.Libc,std.sys.Clock} {
+    let until=std.sys.Clock.now()+1600000000
+    let target=std.bytes.of_str(if native {"entry 0x403801f8"} else {"entry 0x40380448"})
+    let matched=0u64
+    let chunk=[0u8;256]
+    while rom_ready(fd,std.os.POLLIN,until) {
+        let n=std.os.Libc.read(fd,mut chunk) ?? -1
+        if n<=0 {return false}
+        for i in 0..n.to_u64() {
+            if chunk[i]==target[matched] {matched+=1}
+            else {matched=if chunk[i]==target[0] {1} else {0}}
+            if matched==target.len() {return true}
+        }
+    }
+    false
+}

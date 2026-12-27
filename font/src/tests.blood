@@ -1,0 +1,35 @@
+namespace fontpack
+
+test "rebuild the rounded table from source metrics" {
+    provide { std.sys.Host } {
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        let reference = std.sys.Fs.read("../source/standard/masks.bin")?
+        assert pack(std.sys.Env.var("ASSETS") ?? "assets",mut a)?
+        assert pack(std.sys.Env.var("ASSETS") ?? "assets",mut b)?
+        assert same(a,b)
+        assert same(a,reference)
+        assert a.len()==824
+    }
+}
+
+test "reject truncated or inconsistent records" {
+    provide { std.sys.Host } {
+        let src = std.sys.Fs.read(std.path.join(std.sys.Env.var("ASSETS") ?? "assets","battery.bin"))?
+        let output = std.bytes.Bytes.new()
+        let m = Metrics {}
+        assert !face(src[0..0],0,mut m,mut output)
+        assert !face(src[0..src.len()-1],0,mut m,mut output)
+        let broken = src.slice(0,src.len())
+        broken[6]=1
+        assert !face(broken,0,mut m,mut output)
+    }
+}
+
+test "comparison checks length and every byte" {
+    let a = [1u8,2u8,3u8,4u8]
+    let b = [1u8,2u8,3u8,5u8]
+    assert same(a,a)
+    assert !same(a,b)
+    assert !same(a,a[0..3])
+}

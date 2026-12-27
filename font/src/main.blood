@@ -1,0 +1,178 @@
+namespace fontpack
+
+// The packed path coordinates are normalized to the large digit and
+// punctuation boxes, the small label boxes and the battery percent box.
+priv struct Metrics {
+    widths:[u8;128] = [0u8;128]
+    heights:[u8;128] = [0u8;128]
+    base:u64 = 0
+}
+
+// Parse the original coordinates as exact tenths, including forms like .2.
+fn tenths(s:str) -> u32 {
+    assert !s.is_empty()
+    let x = 0u32
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '.' {
+            assert i+2 == s.len()
+            let digit = s.byte(i+1)
+            assert digit >= '0' && digit <= '9'
+            return x*10+(digit-'0').to_u32()
+        }
+        assert c >= '0' && c <= '9'
+        x = x*10+(c-'0').to_u32()
+    }
+    x*10
+}
+
+// Round to nearest with ties to even, then reserve the top Y bit for pen lifts.
+fn scale(t:u32, pixels:u8, units:u32) -> u8 {
+    let n = t*units
+    let d = 10*pixels.to_u32()
+    let q = n/d
+    let twice = (n%d)*2
+    if twice>d || (twice==d && q&1==1) { q+=1 }
+    std.num.min(q,units-1).to_u8()
+}
+
+fn outline(c:u8, boxes:Metrics, mut output:std.bytes.Bytes) {
+    let w = boxes.widths[c.to_u64()]
+    let h = boxes.heights[c.to_u64()]
+    assert w>0 && h>0
+    let data = path(c)
+    let points = std.bytes.Bytes.with_capacity(80)
+    let lift = 128u8
+    let start = 0u64
+    while start < data.len() {
+        let end = start
+        while end < data.len() && data.byte(end) != ' ' { end+=1 }
+        if data.byte(start) == '/' {
+            assert end == start+1 && lift == 0
+            lift = 128
+            start = end+1
+            continue
+        }
+        let x = tenths(data[start..end])
+        start = end+1
+        end = start
+        while end < data.len() && data.byte(end) != ' ' { end+=1 }
+        let y = tenths(data[start..end])
+        if c=='9' {
+            x=441-x
+            y=580-y
+        }
+        points.push_byte(scale(x,w,256))
+        points.push_byte(scale(y,h,128)|lift)
+        lift = 0
+        start = end+1
+    }
+    output.push_byte((points.len()/2).to_u8())
+    output.push_bytes(points)
+}
+
+// The original binary holds a glyph count, seven-byte records and packed
+// alpha masks. The packer needs dimensions and advances from the records.
+fn face(raw:[u8], idx:u64, mut m:Metrics, mut dst:std.bytes.Bytes) -> bool {
+    let used = [11u8,12u8,22u8,12u8,12u8]
+    let digits = [16u8,26u8,6u8,37u8,9u8]
+    let marks = [15u8,37u8,8u8,56u8,16u8]
+    let expected = if idx==0 { "0123456789%" } else { "0123456789:. LAPRESTUM" }
+    if raw.len()<1+expected.len()*7 || raw[0].to_u64()!=expected.len() { return false }
+    let off = 0u64
+    dst.push_u16_le(m.base.to_u16())
+    dst.push_byte(raw[0])
+    dst.push_byte(used[idx])
+    dst.push_byte(raw[2])
+    dst.push_byte(raw[4])
+    dst.push_byte(digits[idx])
+    for i in 0..expected.len() {
+        let p = 1+7*i
+        let c = raw[p]
+        let w = raw[p+1]
+        let h = raw[p+2]
+        if c!=expected.byte(i) || w==0 || h==0 { return false }
+        if off != raw[p+5].to_u64()+(raw[p+6].to_u64()<<8) { return false }
+        off += (w.to_u64()*h.to_u64()+1)/2
+        if i>=used[idx].to_u64() { continue }
+        if idx==3 || (idx==2 && i>=12) || c=='%' {
+            m.widths[c.to_u64()] = w
+            m.heights[c.to_u64()] = h
+        }
+        if i<10 {
+            let baseline = raw[p+4].to_u32()+h.to_u32()
+            if baseline<256 || baseline>259 || h>=64 || w!=raw[2] || raw[p+3]!=raw[4] { return false }
+            dst.push_byte(h|((baseline-256)<<6).to_u8())
+        } else {
+            dst.push_bytes(raw[p..p+5])
+            dst.push_byte(if idx==2 && i>12 { 7u8 } else { marks[idx] })
+        }
+    }
+    if raw.len()!=1+7*expected.len()+off { return false }
+    m.base+=raw.len()
+    true
+}
+
+fn pack(assets:str, mut output:std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = ["battery.bin","compact.bin","label.bin","large.bin","small.bin"]
+    let boxes = Metrics {}
+    for i in 0..5u64 {
+        let data = std.sys.Fs.read(std.path.join(assets,files[i]))?
+        if !face(data,i,mut boxes,mut output) { return false }
+    }
+    if output.len()!=199 || boxes.base!=47259 { return false }
+    let alphabet = "0123456789%:. LAPRESTUM"
+    for i in 0..alphabet.len() { outline(alphabet.byte(i),boxes,mut output) }
+    output.len()==824
+}
+
+fn same(a:[u8], b:[u8]) -> bool {
+    if a.len()!=b.len() { return false }
+    for i in 0..a.len() { if a[i]!=b[i] { return false } }
+    true
+}
+
+fn run(args:Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let check = args.len()>0 && args[0]=="--check"
+    if (check && args.len()!=3) || (!check && args.len()!=2) {
+        std.sys.Stdio.eprintln("Run fontpack ASSETS OUTPUT or fontpack --check ASSETS REFERENCE")
+        return 2
+    }
+    let base = if check { 1u64 } else { 0u64 }
+    let output = std.bytes.Bytes.with_capacity(824)
+    if !pack(args[base],mut output)? {
+        std.sys.Stdio.eprintln("Invalid font records or unexpected output length")
+        return 1
+    }
+    if check {
+        let reference = std.sys.Fs.read(args[base+1])?
+        if !same(output,reference) {
+            std.sys.Stdio.eprintln("The generated table differs from the reference")
+            return 1
+        }
+        std.sys.Stdio.write_out("All 824 bytes match\n")?
+    } else {
+        std.sys.Fs.write(args[base+1],std.bytes.Bytes.into_vec(move output))?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    try { run(std.os.args())? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Could not read the assets or access the requested file")
+            1
+        }
+    }
+}
+
+test "paths and rounding" {
+    assert tenths(".2")==2
+    assert tenths("21")==210
+    assert tenths("55.5")==555
+    assert scale(5,2,2)==0
+    assert scale(15,4,4)==2
+    assert scale(25,4,4)==2
+    assert scale(15,2,4)==3
+    assert scale(580,58,128)==127
+}

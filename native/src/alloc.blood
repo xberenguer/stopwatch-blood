@@ -1,0 +1,126 @@
+namespace xt
+
+struct Alloc {
+    loc:Vec<u32>, uses:Vec<u32>, space:u32=0
+}
+
+fn zeros(n:u64) -> Vec<u32> {
+    let v:Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n {v.push(0)}
+    v
+}
+
+// A register interfering with a live value gets a different color.
+// A call8 moves the window by eight, so only a2..a7 survive a call.
+// Keep a8 and a9 available as spill scratch registers at every operation.
+fn allocate(f:Func,mut a:Alloc)->bool {
+    let n=f.regs.to_u64()+1
+    let count=f.code.len()
+    if n>4096 || count==0 || count>8192 || f.stack>640 {return false}
+    let labels=zeros(8193)
+    let weight=zeros(n)
+    a.uses=zeros(n)
+    a.loc=zeros(n)
+    a.space=(f.stack+3)&0xfffffffc
+    for i in 0..count {
+        let o=f.code[i]
+        if o.kind=="label" {
+            if o.imm>8192 || o.imm==0 || labels[o.imm.to_u64()]!=0 {return false}
+            labels[o.imm.to_u64()]=i.to_u32()+1
+        }
+        for r in [o.x,o.y,o.d,o.d2] {
+            if r>=n.to_u32() {return false}
+            weight[r.to_u64()]+=1
+        }
+        for r in [o.x,o.y] {a.uses[r.to_u64()]+=1}
+        for r in o.args {
+            if r>=n.to_u32() || r==0 {return false}
+            weight[r.to_u64()]+=1
+            a.uses[r.to_u64()]+=1
+        }
+    }
+    let live=zeros(n*(count+1))
+    let adj=zeros(n*n)
+    let across=zeros(n)
+    let changed=true
+    while changed {
+        changed=false
+        for step in 0..count {
+            let i=count-1-step
+            let o=f.code[i]
+            let t=i*n
+            let next=t+n
+            let alt=n*count
+            if o.kind=="jmp" || o.kind=="ret" || o.kind=="trap" {next=alt}
+            if o.kind=="jmp" || o.kind=="jz" || o.kind=="jnz" {
+                if o.imm>8192 || labels[o.imm.to_u64()]==0 {return false}
+                alt=(labels[o.imm.to_u64()].to_u64()-1)*n
+            }
+            let d=o.d.to_u64()
+            let e=o.d2.to_u64()
+            let call=o.kind=="call"
+            for r in 1..n {
+                if live[next+r]==0 && live[alt+r]==0 {continue}
+                if d!=0 && r!=d {adj[d*n+r]=1;adj[r*n+d]=1}
+                if e!=0 && r!=e {adj[e*n+r]=1;adj[r*n+e]=1}
+                if r==d || r==e {continue}
+                if call {across[r]=1}
+                if live[t+r]==0 {live[t+r]=1;changed=true}
+            }
+            for r in [o.x,o.y] {
+                if r!=0 && live[t+r.to_u64()]==0 {live[t+r.to_u64()]=1;changed=true}
+            }
+            for r in o.args {
+                if live[t+r.to_u64()]==0 {live[t+r.to_u64()]=1;changed=true}
+            }
+            if d!=0 && e!=0 {adj[d*n+e]=1;adj[e*n+d]=1}
+        }
+    }
+    // Allocate frequently accessed and call-live locals first. Reserve
+    // the top 32 bytes of every frame for window overflow handling.
+    for round in 1..n {
+        let best=0u64
+        let score=0u32
+        for r in 1..n {
+            if a.loc[r]!=0 {continue}
+            let rank=weight[r]+1+across[r]*16
+            if rank>score {score=rank;best=r}
+        }
+        let taken=0u32
+        for r in 1..n {
+            if adj[best*n+r]!=0 && a.loc[r]<16 {taken=taken | (1u32<<a.loc[r])}
+        }
+        let votes=[0u32;16]
+        for o in f.code {
+            if o.kind=="arg" && o.d.to_u64()==best && o.imm<6 {votes[2+o.imm.to_u64()]+=3}
+            if o.kind=="ret" {
+                if o.x.to_u64()==best {votes[2]+=3}
+                if o.y.to_u64()==best {votes[3]+=3}
+            }
+            if o.kind=="call" {
+                if o.d.to_u64()==best {votes[10]+=3}
+                if o.d2.to_u64()==best {votes[11]+=3}
+                for j in 0..o.args.len() {
+                    if o.args[j].to_u64()==best && j<6 {votes[10+j]+=3}
+                }
+            }
+            if o.kind=="mov" {
+                let v=if o.d.to_u64()==best {o.x} else if o.x.to_u64()==best {o.d} else {0}
+                let g=a.loc[v.to_u64()]
+                if g<16 {votes[g.to_u64()]+=3}
+            }
+        }
+        let reg=0u32
+        for k in [2u32,3,4,5,6,7,10,11,12,13,14,15] {
+            if k>=8 && across[best]!=0 {break}
+            if taken & (1u32<<k)==0 && (reg==0 || votes[k.to_u64()]>votes[reg.to_u64()]) {reg=k}
+        }
+        if reg==0 {
+            reg=16+a.space
+            a.space+=4
+            if a.space>1024 {return false}
+        }
+        a.loc[best]=reg
+    }
+    true
+}

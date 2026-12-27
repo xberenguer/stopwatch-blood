@@ -1,0 +1,158 @@
+namespace flash
+
+// Linux raw, nonblocking, exclusively owned descriptor. One ROM request is
+// outstanding at a time. Every wait, including retries and the complete
+// eight-frame SYNC burst, shares the same monotonic deadline in nanoseconds.
+fn rom_ready(fd:i32, events:i16, deadline:u64) -> bool needs { std.os.Libc, std.sys.Clock } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let wait = std.num.min((deadline-now+999999)/1000000,2147483647u64).to_i32()
+        let batch = std.os.poll_batch(fd,events)
+        let count = try {
+            std.os.Libc.poll(mut batch,std.ffi.CNfds.from_u64(1),wait)?
+        } catch {
+            std.os.Errno { code } => if code == std.os.EINTR { -1i32 } else { 0i32 }
+        }
+        if count < 0 { continue }
+        let active = batch.items[0].revents
+        return count > 0 && active & events != 0 &&
+            active & (std.os.POLLERR | std.os.POLLHUP) == 0 && std.sys.Clock.now() < deadline
+    }
+}
+
+fn rom_retry(code:i32) -> i64 {
+    if code == std.os.EINTR || code == std.os.EAGAIN { -1i64 } else { 0i64 }
+}
+
+fn rom_send(fd:i32, wire:[u8], deadline:u64) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let pos = 0u64
+    while pos < wire.len() {
+        if !rom_ready(fd,std.os.POLLOUT,deadline) { return false }
+        let n = try {
+            std.os.Libc.write(fd,wire[pos..wire.len()])?
+        } catch {
+            std.os.Errno { code } => rom_retry(code)
+        }
+        if n == 0 { return false }
+        if n > 0 { pos += n.to_u64() }
+    }
+    true
+}
+
+fn rom_escape(mut wire:std.bytes.Bytes, bytes:[u8]) {
+    for x in bytes {
+        if x == 0xc0 || x == 0xdb {
+            wire.push_byte(0xdb)
+            wire.push_byte(if x == 0xc0 { 0xdc } else { 0xdd })
+        } else {
+            wire.push_byte(x)
+        }
+    }
+}
+
+fn rom_receive(fd:i32, op:u8, deadline:u64, mut value:u32, mut reply:std.bytes.Bytes)
+ -> bool needs { std.os.Libc, std.sys.Clock } {
+    let chunk = [0u8;512]
+    let packet = std.bytes.Bytes.with_capacity(128)
+    let started = false
+    let escaped = false
+    let seen = 0u32
+    let frames = 0u32
+    let rom = false
+    loop {
+        if !rom_ready(fd,std.os.POLLIN,deadline) { return false }
+        let n = try {
+            std.os.Libc.read(fd,mut chunk)?
+        } catch {
+            std.os.Errno { code } => rom_retry(code)
+        }
+        if n < 0 { continue }
+        if n == 0 { return false }
+        for i in 0..n.to_u64() {
+            let b = chunk[i]
+            if !started {
+                // A reset may print a banner before the first frame.
+                if b == 0xc0 { started = true }
+                continue
+            }
+            if escaped {
+                if b != 0xdc && b != 0xdd { return false }
+                b = if b == 0xdc { 0xc0 } else { 0xdb }
+                escaped = false
+            } else if b == 0xdb {
+                escaped = true
+                continue
+            } else if b == 0xc0 {
+                let size = packet.len()
+                if size == 0 { continue }
+                frames += 1
+                if frames > 100 || size < 8 { return false }
+                started = false
+                if packet.view_of()[0] != 1 || packet.view_of()[1] != op {
+                    // Ignore delayed replies to other commands, e.g. SYNC.
+                    packet.clear()
+                    continue
+                }
+                // ESP32-S3 ROM returns a four-byte status trailer. Only
+                // its first byte signals failure. Stub replies use two.
+                if size < 12 || std.bytes.load_u16_le(packet,2).to_u64() != size-8 ||
+                   packet.view_of()[size-4] != 0 { return false }
+                let result = std.bytes.load_u32_le(packet,4)
+                if op == 8 {
+                    if size != 12 { return false }
+                    seen += 1
+                    rom = rom || result != 0
+                    if seen < 8 {
+                        packet.clear()
+                        continue
+                    }
+                    if !rom { return false }
+                }
+                if std.sys.Clock.now() >= deadline { return false }
+                value = result
+                reply.push_bytes(packet.view_of()[8..size-4])
+                return true
+            }
+            if packet.len() >= 65543 { return false }
+            packet.push_byte(b)
+        }
+    }
+}
+
+// Caller supplies the ROM command checksum. Success yields the value in
+// the response header and any returned bytes preceding the status trailer.
+// Failure clears both outputs. A command is never resent automatically.
+pub fn exchange(fd:i32, op:u32, payload:[u8], checksum:u32, timeout_ms:u32,
+                mut value:u32, mut reply:std.bytes.Bytes)
+ -> bool needs { std.os.Libc, std.sys.Clock } {
+    value = 0
+    reply.clear()
+    if fd < 0 || op > 255 || payload.len() > 65535 || timeout_ms == 0 { return false }
+    let deadline = std.sys.Clock.now() + timeout_ms.to_u64()*1000000
+    let flags = std.os.Libc.fcntl(fd,std.os.F_GETFL,0) ?? 0
+    if flags & std.os.O_NONBLOCK == 0 { return false }
+    let header = std.bytes.Bytes.with_capacity(8)
+    header.push_byte(0)
+    header.push_byte(op.to_u8())
+    header.push_u16_le(payload.len().to_u16())
+    header.push_u32_le(checksum)
+    let wire = std.bytes.Bytes.with_capacity(18+2*payload.len())
+    wire.push_byte(0xc0)
+    rom_escape(mut wire,header)
+    rom_escape(mut wire,payload)
+    wire.push_byte(0xc0)
+    if !rom_send(fd,wire,deadline) { return false }
+    rom_receive(fd,op.to_u8(),deadline,mut value,mut reply)
+}
+
+pub fn sync_rom(fd:i32) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let hello = [0x55u8;36]
+    hello[0] = 7
+    hello[1] = 7
+    hello[2] = 0x12
+    hello[3] = 0x20
+    let result = 0u32
+    let data = std.bytes.Bytes.new()
+    exchange(fd,8,hello,0,500,mut result,mut data)
+}

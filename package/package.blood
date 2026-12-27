@@ -1,0 +1,6 @@
+Package {
+    name: "s3pack"
+    toolchain: "0.0.22"
+    entry: "s3pack.main"
+    src: "src"
+}

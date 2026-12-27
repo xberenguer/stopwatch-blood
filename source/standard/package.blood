@@ -1,0 +1,7 @@
+Package {
+    name: "masks"
+    toolchain: "0.0.22"
+    entry: "masks.main"
+    src: "src"
+    ffi: Ffi { symbols: ["read8","write8","inflate_masks"] }
+}

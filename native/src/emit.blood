@@ -1,0 +1,97 @@
+namespace xt
+
+struct Ins {
+    kind:str, d:u32=0,x:u32=0,y:u32=0,imm:i32=0,
+    label:u32=0,target:str="",pc:u32=0,long:bool=false
+}
+struct Body {
+    name:str, ins:Vec<Ins>, pos:u32=0, labels:Vec<u32>
+}
+struct Image {
+    pool:Vec<u32>, bodies:Vec<Body>, next:u32=0
+}
+fn emit(mut b:Body,k:str,d:u32,x:u32,y:u32,imm:i32) {
+    b.ins.push(Ins {kind:k.clone(),d:d,x:x,y:y,imm:imm})
+}
+fn mov(mut b:Body,d:u32,x:u32) {
+    if d!=x {emit(mut b,"mov.n",d,x,0,0)}
+}
+fn mem(mut b:Body,k:str,d:u32,x:u32,off:u32) {
+    if off<=60 && (k=="l32i" || k=="s32i") {
+        emit(mut b,if k=="l32i" {"l32i.n"} else {"s32i.n"},d,x,0,off.to_i32())
+    } else {emit(mut b,k,d,x,0,off.to_i32())}
+}
+fn take_reg(mut b:Body,loc:u32,temp:u32)->u32 {
+    if loc<16 {return loc}
+    mem(mut b,"l32i",temp,1,loc-16)
+    temp
+}
+fn put_reg(mut b:Body,loc:u32,src:u32) {
+    if loc>=16 {mem(mut b,"s32i",src,1,loc-16)}
+    else if loc!=0 {mov(mut b,loc,src)}
+}
+
+// Schedule simultaneous argument and result copies. A cycle needs a
+// single temporary. Finish stack destinations before overwriting registers.
+fn shuffle(mut b:Body,mut dst:[u32],mut src:[u32]) {
+    for i in 0..dst.len() {
+        if dst[i]==src[i] {dst[i]=0}
+        if dst[i]>=16 {
+            assert src[i]<16
+            put_reg(mut b,dst[i],src[i])
+            dst[i]=0
+        }
+    }
+    loop {
+        let blocked=0u32
+        let work=false
+        for i in 0..dst.len() {
+            let r=dst[i]
+            if r==0 {continue}
+            let used=false
+            for j in 0..src.len() {
+                if dst[j]!=0 && src[j]==r {used=true;break}
+            }
+            if used {blocked=r;continue}
+            let v=take_reg(mut b,src[i],r)
+            mov(mut b,r,v)
+            dst[i]=0
+            work=true
+        }
+        if blocked==0 {break}
+        if !work {
+            mov(mut b,8,blocked)
+            for j in 0..src.len() {if src[j]==blocked {src[j]=8}}
+        }
+    }
+}
+fn constant(mut b:Body,mut img:Image,d:u32,v:u32) {
+    if v<=2047 || v>=0xfffff800 {
+        let imm=if v<=2047 {v.to_i32()} else {-(0xffffffffu32-v).to_i32()-1}
+        emit(mut b,if imm>= -32 && imm<=95 {"movi.n"} else {"movi"},d,0,0,imm)
+        return
+    }
+    for i in 0..img.pool.len() {
+        if img.pool[i]==v {emit(mut b,"l32r",d,0,0,i.to_i32()*4);return}
+    }
+    emit(mut b,"l32r",d,0,0,img.pool.len().to_i32()*4)
+    img.pool.push(v)
+}
+fn inverse(k:str)->str {
+    if k=="beq" {"bne"} else if k=="bne" {"beq"}
+    else if k=="bltu" {"bgeu"} else if k=="bgeu" {"bltu"}
+    else if k=="blt" {"bge"} else if k=="bge" {"blt"}
+    else if k=="beqz" {"bnez"} else if k=="bnez" {"beqz"}
+    else if k=="bltz" {"bgez"} else if k=="bgez" {"bltz"} else {""}
+}
+fn comparison(k:str)->str {
+    if k=="eq0" {"beqz"} else if k=="ne0" {"bnez"} else if k=="eq" {"beq"} else if k=="ne" {"bne"} else if k=="ltu" {"bltu"}
+    else if k=="geu" {"bgeu"} else if k=="lt" {"blt"} else if k=="ge" {"bge"} else {""}
+}
+fn branch(mut b:Body,k:str,x:u32,y:u32,target:u32) {
+    b.ins.push(Ins {kind:k.clone(),d:x,x:y,label:target})
+}
+fn add_small(mut b:Body,d:u32,x:u32,imm:i32) {
+    if imm==0 {mov(mut b,d,x);return}
+    emit(mut b,if imm== -1 || (imm>0 && imm<=15) {"addi.n"} else {"addi"},d,x,0,imm)
+}
