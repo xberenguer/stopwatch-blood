@@ -1,0 +1,185 @@
+namespace watch
+
+// Same 466 x 466 panel, rotated clockwise, as the original firmware.
+// Offsets in the concatenation of the five unmodified .bin font files.
+priv const FONT_BATTERY: u64 = 0
+priv const FONT_COMPACT: u64 = 2676
+priv const FONT_LABEL: u64 = 16458
+priv const FONT_LARGE: u64 = 17747
+priv const FONT_SMALL: u64 = 44791
+
+priv fn two_digits(mut s: str, n: u64) {
+    if n < 10 { s.push("0") }
+    std.text.push_u64(mut s, n)
+}
+
+// At most 11 ASCII bytes. Blood's short strings hold up to 23 inline.
+pub fn format_time(us: u64) -> str {
+    let cs = std.num.min(us, 359999990000) / 10000
+    let seconds = cs / 100
+    let s: str = ""
+    if seconds >= 3600 {
+        two_digits(mut s, seconds / 3600)
+        s.push(":")
+    }
+    two_digits(mut s, seconds / 60 % 60)
+    s.push(":")
+    two_digits(mut s, seconds % 60)
+    s.push(".")
+    two_digits(mut s, cs % 100)
+    s
+}
+
+pub struct Renderer {
+    // Column spans [lo, hi) in native panel coordinates, for the most recent draw.
+    lo: [u16; 466] = [466u16; 466]
+    hi: [u16; 466] = [0u16; 466]
+    initialized: bool = false
+    last_cs: u64 = 0
+    last_running: bool = false
+    last_zero: bool = false
+    last_laps: u32 = 0
+}
+
+@inline
+priv fn mark(mut r: Renderer, x: u64, y: u64) {
+    r.lo[y] = std.num.min(r.lo[y], x.to_u16())
+    r.hi[y] = std.num.max(r.hi[y], (x + 1).to_u16())
+}
+
+// The CO5300 requires an even starting column and an even width.
+pub fn Renderer.band(r: Renderer, y: u64, height: u64) -> Option<(u64, u64)> {
+    let start: u64 = 466
+    let end: u64 = 0
+    for row in y..y+height {
+        start = std.num.min(start, r.lo[row].to_u64())
+        end = std.num.max(end, r.hi[row].to_u64())
+    }
+    if end <= start { return .None }
+    start = start / 2 * 2
+    .Some((start, (end + 1) / 2 * 2 - start))
+}
+
+@inline
+priv fn pixel(mut r: Renderer, mut fb: [u16], sx: i32, sy: i32, gray: u16) {
+    if sx < 0 || sx >= 466 || sy < 0 || sy >= 466 { return }
+    let x = 465 - sy.to_u64()
+    let y = sx.to_u64()
+    let i = y * 466 + x
+    let rgb = ((gray >> 3) << 11) | ((gray >> 2) << 5) | (gray >> 3)
+    // RGB565, high byte first on the little-endian ARM64 host.
+    let color = (rgb >> 8) | ((rgb & 255) << 8)
+    if fb[i] != color {
+        fb[i] = color
+        mark(mut r, x, y)
+    }
+}
+
+priv fn clear_rect(mut r: Renderer, mut fb: [u16], x: i32, y: i32, w: i32, h: i32) {
+    for yy in y..y+h {
+        for xx in x..x+w {
+            pixel(mut r, mut fb, xx, yy, 0)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Glyph { w: i32, h: i32, advance: i32, top: i32, data: u64 }
+
+// Seven-byte metrics include a signed baseline offset and a little-endian
+// mask offset relative to the end of the metrics table.
+priv fn glyph(fonts: [u8], base: u64, ch: u8) -> Option<Glyph> {
+    let count = fonts[base].to_u64()
+    let end = base + 1 + count * 7
+    for i in 0..count {
+        let m = base + 1 + i * 7
+        if fonts[m] == ch {
+            return .Some(Glyph {
+                w: fonts[m + 1].to_i32(), h: fonts[m + 2].to_i32(),
+                advance: fonts[m + 3].to_i32(), top: fonts[m + 4].to_i8().to_i32(),
+                data: end + fonts[m + 5].to_u64() + 256 * fonts[m + 6].to_u64()
+            })
+        }
+    }
+    .None
+}
+
+priv fn draw_text(mut r: Renderer, mut fb: [u16], fonts: [u8], base: u64,
+                  value: [u8], center: i32, baseline: i32, gray: u16, dim: bool) {
+    let width: i32 = 0
+    for ch in value {
+        if glyph(fonts, base, ch) is .Some(g) { width = width + g.advance }
+    }
+    let x = center - width / 2
+    let shade = gray
+    for ch in value {
+        if dim && ch == '.' { shade = 148 }
+        let .Some(g) = glyph(fonts, base, ch) else { continue }
+        let dx = x + (g.advance - g.w) / 2
+        let dy = baseline + g.top
+        for y in 0..g.h {
+            for xx in 0..g.w {
+                let i = (y * g.w + xx).to_u64()
+                let packed = fonts[g.data + i / 2]
+                let alpha = if i % 2 == 0 { packed >> 4 } else { packed & 15 }
+                if alpha > 0 {
+                    pixel(mut r, mut fb, dx + xx, dy + y, shade * alpha.to_u16() / 15)
+                }
+            }
+        }
+        x = x + g.advance
+    }
+}
+
+// A nonnegative battery value selects the percentage screen. After showing
+// it, invalidate the timer so that waking always redraws the controls.
+pub fn draw(mut r: Renderer, mut fb: [u16], fonts: [u8], elapsed: u64,
+            running: bool, laps: u32, lap: u64, battery: i32) {
+    assert fb.len() == 466 * 466 && fonts.len() == 47259
+    r.lo = [466u16; 466]
+    r.hi = [0u16; 466]
+    if battery >= 0 {
+        for y in 0..466u64 {
+            for x in 0..466u64 {
+                let i = y * 466 + x
+                if fb[i] != 0 {
+                    fb[i] = 0
+                    mark(mut r, x, y)
+                }
+            }
+        }
+        let .Some(g) = glyph(fonts, FONT_BATTERY, '%') else { return }
+        let baseline = 233 - g.top - g.h / 2
+        draw_text(mut r, mut fb, fonts, FONT_BATTERY, "$battery%", 233, baseline, 58, false)
+        r.initialized = false
+        r.last_laps = 0
+        return
+    }
+    if !r.initialized || r.last_cs != elapsed / 10000 {
+        clear_rect(mut r, mut fb, 28, 185, 410, 96)
+        let compact = elapsed >= 3600000000
+        let base = if compact { FONT_COMPACT } else { FONT_LARGE }
+        let baseline: i32 = if compact { 253 } else { 262 }
+        draw_text(mut r, mut fb, fonts, base, format_time(elapsed), 233, baseline, 242, true)
+        r.last_cs = elapsed / 10000
+    }
+    let zero = elapsed == 0
+    if !r.initialized || r.last_running != running || r.last_zero != zero {
+        clear_rect(mut r, mut fb, 92, 98, 282, 28)
+        let action = if running { "PAUSE" } else if zero { "START" } else { "RESUME" }
+        let secondary = if running { "LAP" } else { "RESET" }
+        draw_text(mut r, mut fb, fonts, FONT_LABEL, action, 155, 118, 108, false)
+        draw_text(mut r, mut fb, fonts, FONT_LABEL, secondary, 311, 118, if zero { 58 } else { 108 }, false)
+        r.last_running = running
+        r.last_zero = zero
+    }
+    if r.last_laps != laps {
+        clear_rect(mut r, mut fb, 75, 306, 316, 70)
+        if laps > 0 {
+            draw_text(mut r, mut fb, fonts, FONT_LABEL, "LAP $laps", 233, 325, 88, false)
+            draw_text(mut r, mut fb, fonts, FONT_SMALL, format_time(lap), 233, 356, 158, false)
+        }
+        r.last_laps = laps
+    }
+    r.initialized = true
+}

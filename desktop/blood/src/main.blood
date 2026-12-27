@@ -1,0 +1,109 @@
+namespace watch
+
+@repr(C)
+pub struct Event { us: u64 = 0, value: i32 = 0 }
+
+pub extern service Host {
+    fn init(title:std.ffi.CStr, arg:std.ffi.CStr) -> i32 = "sw_init"
+    fn close() = "sw_close"
+    fn fonts(mut dest:[u8]) = "sw_fonts"
+    fn next(mut ev:Event) -> i32 = "sw_next"
+    fn report(total:u64, running:i32, laps:u32, lap:u64, screen:i32, label:[u8]) = "sw_report"
+    fn frame(fb:[u16], visible:i32) = "sw_frame"
+    fn due(total:u64, running:i32, laps:u32, screen:i32) -> i32 = "sw_due"
+    fn battery() -> i32 = "sw_battery"
+    fn ns() -> u64 = "sw_ns"
+    fn result(logic:u64, frames:u64, checksum:u64, fb:[u16]) = "sw_result"
+}
+
+fn flag(b:bool) -> i32 { if b { 1 } else { 0 } }
+fn number(s:Screen) -> i32 {
+    match s { .Timer => 0, .Sleep => 1, .Blackout => 2, .Battery => 3 }
+}
+
+fn bench(mut fb:[u16], fonts:[u8]) needs { Host } {
+    let c = Controls {}
+    let checksum = 0u64
+    let begin = Host.ns()
+    for i in 0..2000000u64 {
+        let t = i * 127
+        if i % 997 == 0 { c.press(true,t) }
+        else if i % 211 == 0 { c.press(false,t) }
+        c.tick(t,false)
+        checksum += c.timer.elapsed(t) + c.timer.lap + c.timer.laps.to_u64()
+    }
+    let middle = Host.ns()
+    let r = Renderer {}
+    c = Controls {}
+    c.press(true,0)
+    for i in 0..1500u64 {
+        let t = i * 20000
+        if i % 125 == 124 { c.press(false,t) }
+        c.tick(t,false)
+        draw(mut r,mut fb,fonts,c.timer.elapsed(t),c.timer.running(),c.timer.laps,c.timer.lap,-1)
+        checksum += fb[(i*443)%217156].to_u64()
+    }
+    let end = Host.ns()
+    Host.result(middle-begin,end-middle,checksum,fb)
+}
+
+fn session(mode:i32, mut fb:[u16], fonts:[u8]) needs { Host } {
+    let c = Controls {}
+    let keys = Inputs {}
+    let r = Renderer {}
+    let ev = Event {}
+    loop {
+        let op = Host.next(mut ev)
+        if op == 0 { break }
+        let t = ev.us
+        match op {
+            65 => c.press(true,t),     // A
+            66 => c.press(false,t),    // B
+            84 => c.tick(t,ev.value != 0),
+            80 | 71 => keys.poll(mut c,ev.value,t), // P or GUI
+            90 => {
+                c = Controls {}
+                keys = Inputs {}
+                r = Renderer {}
+                for cell in mut fb { cell = 0 }
+            },
+            70 => {},                  // F
+            _ => { break }
+        }
+        let total = c.timer.elapsed(t)
+        let running = flag(c.timer.running())
+        let screen = number(c.screen)
+        if mode == 0 {
+            if op != 71 || Host.due(total,running,c.timer.laps,screen) == 0 { continue }
+        }
+        if op == 70 || op == 71 {
+            let pct = if op == 71 { Host.battery() } else { ev.value }
+            let visible = c.screen == .Timer || (c.screen == .Battery && pct >= 0)
+            if visible {
+                let battery = if c.screen == .Battery { pct } else { -1 }
+                draw(mut r,mut fb,fonts,total,c.timer.running(),c.timer.laps,c.timer.lap,battery)
+            }
+            Host.frame(fb,flag(visible))
+        }
+        if op != 70 {
+            Host.report(total,running,c.timer.laps,c.timer.lap,screen,format_time(total))
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Host } {
+        let args = std.os.args()
+        let mode = provide { std.mem.Arena } {
+            let arg = if args.len() > 0 { std.ffi.CStr.from_str(args[0]) ?? c"--help" } else { c"" }
+            Host.init(c"Stopwatch | Blood",arg)
+        }
+        let fonts = [0u8;47259]
+        Host.fonts(mut fonts)
+        let fb = [0u16;217156]
+        if mode == 2 { bench(mut fb,fonts) }
+        else { session(mode,mut fb,fonts) }
+        Host.close()
+        0
+    }
+}

@@ -4,11 +4,13 @@ set -euo pipefail
 umask 077
 ref=${STOPWATCH_REFERENCE:-}
 report=
+compare=0
 while (( $# )); do
   case "$1" in
+    --compare) compare=1; shift ;;
     --reference) ref=${2:?Pass the Rust checkout directory}; shift 2 ;;
     --out) report=${2:?Pass a new output directory}; shift 2 ;;
-    --help|-h) echo 'Usage: ./verify [--reference ORIGINAL_RUST_CHECKOUT] [--out NEW_DIRECTORY]'; exit 0 ;;
+    --help|-h) echo 'Usage: ./verify [--compare] [--reference ORIGINAL_RUST_CHECKOUT] [--out NEW_DIRECTORY]'; exit 0 ;;
     *) printf 'Unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -70,6 +72,18 @@ python3 -B trace/check.py "$work/release.bin.elf" "$work/release.bin.map" --gnu-
 python3 -B testing/check.py "$work/release.bin.elf" --map "$work/release.bin.map" \
   --reference "$ref" --out "$work/blood-cpu.json"
 outputs=(release.bin release.bin.elf release.bin.map blood-cpu.json)
+if (( compare )); then
+  : "${ESP_RUSTC:?Set ESP_RUSTC to the Espressif rustc executable for the matched target}"
+  echo 'Building the separate direct-boot Rust comparison'
+  (cd package && "$BLOOD" --db "$work/db" build --release --opt z -o "$work/s3-pack")
+  rm -rf -- "$work/db"
+  RUSTC="$ESP_RUSTC" bash rust/build.sh "$work" "$work/s3-pack"
+  (cd "$work" && sha256sum -c "$root/rust/release.sha256")
+  python3 -B testing/check.py --rust "$work/rust.elf" --reference "$ref" --out "$work/rust-cpu.json"
+  python3 -B testing/compare.py "$work" "$ref" > "$work/comparison.json"
+  cat "$work/comparison.json"
+  outputs+=(rust.bin rust.elf rust-cpu.json comparison.json)
+fi
 if [[ -z $report ]]; then
   mkdir -p build
   report=$(mktemp -d "$root/build/verified.XXXXXXXX")

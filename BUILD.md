@@ -10,6 +10,8 @@ From a fresh checkout, run the complete firmware check with one command.
 ./verify
 ```
 
+To rebuild both direct-boot implementations, set `ESP_RUSTC` to the Xtensa Rust compiler and run **`./verify --compare`**. This checks the same four routines in both ELFs and generates [comparison.json](docs/comparison.json). See the [matched build requirements](rust/README.md) and [desktop test instructions](desktop/README.md).
+
 Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, a host Rust compiler with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
 
 By default the script fetches a temporary copy of the original Rust repository and checks out its pinned inputs at `4c846ae`. For a fully offline run, pass `./verify --reference /path/to/stopwatch` with that checkout already present. Use `--out` to name a fresh results directory. Otherwise the script writes a verified build, symbol map, ELF, checksums and a JSON report under `build/`.

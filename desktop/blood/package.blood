@@ -1,0 +1,10 @@
+Package {
+    name: "watch"
+    toolchain: "0.0.22"
+    entry: "watch.main"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["sw_*"]
+        linux: Link { lib_dirs: ["native"], libs: ["watchhost", "SDL3", "m"] }
+    }
+}

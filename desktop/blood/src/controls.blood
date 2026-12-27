@@ -1,0 +1,170 @@
+namespace watch
+
+// All timestamps are in microseconds. Keep the anchor fixed between edges.
+pub fn limit() -> u64 { 359999990000 }
+
+pub struct Stopwatch {
+    bank: u64 = 0
+    start: Option<u64> = .None
+    lap: u64 = 0
+    laps: u32 = 0
+    split: u64 = 0
+}
+
+pub fn Stopwatch.running(s: Stopwatch) -> bool { s.start.is_some() }
+
+fn since(now: u64, t: u64) -> u64 {
+    if now < t { 0 } else { now - t }
+}
+
+pub fn Stopwatch.elapsed(s: Stopwatch, now: u64) -> u64 {
+    if s.start is .Some(t) {
+        s.bank + std.num.min(since(now,t), limit()-s.bank)
+    } else { s.bank }
+}
+
+fn Stopwatch.tick(mut s: Stopwatch, now: u64) {
+    if s.running() && s.elapsed(now) == limit() {
+        s.bank = limit()
+        s.start = .None
+    }
+}
+
+fn Stopwatch.press(mut s: Stopwatch, large: bool, now: u64) {
+    s.tick(now)
+    if large {
+        if s.running() {
+            s.bank = s.elapsed(now)
+            s.start = .None
+        } else if s.bank < limit() { s.start = .Some(now) }
+    } else if s.running() {
+        let total = s.elapsed(now)
+        s.lap = since(total, s.split)
+        s.split = total
+        if s.laps < 4294967295 { s.laps += 1 }
+    } else { s = Stopwatch {} }
+}
+
+@derive(Copy, Eq)
+pub enum Screen { Timer, Sleep, Blackout, Battery }
+
+pub struct Controls {
+    timer: Stopwatch = Stopwatch {}
+    screen: Screen = .Timer
+    held: Option<u64> = .None
+    battery_at: u64 = 0
+}
+
+pub fn Controls.press(mut c: Controls, large: bool, now: u64) {
+    if c.screen != .Timer {
+        c.screen = .Timer
+        if large { c.timer.press(true,now) }
+    } else if large || c.timer.running() || c.timer.elapsed(now) != 0 {
+        c.held = .None
+        c.timer.press(large,now)
+    } else {
+        // A nonzero reset cannot turn into a hold without a fresh press.
+        c.held = .Some(now)
+    }
+}
+
+pub fn Controls.tick(mut c: Controls, now: u64, small: bool) {
+    if c.screen == .Timer {
+        if !small { c.held = .None }
+        else if c.held is .Some(t) {
+            if since(now,t) >= 600000 {
+                c.held = .None
+                c.screen = .Blackout
+                c.battery_at = std.num.min(t, 18446744073708351615u64) + 1200000
+            }
+        }
+    } else if !small {
+        c.screen = .Sleep
+    } else if c.screen == .Blackout && now >= c.battery_at {
+        c.screen = .Battery
+    }
+    c.timer.tick(now)
+}
+
+pub struct Debouncer {
+    raw: bool = false
+    stable: Option<bool> = .None
+    changed: u64 = 0
+}
+
+// Ignore a key held at boot. Accept the initial edge after 12 ms of stability.
+pub fn Debouncer.poll(mut d: Debouncer, down: bool, now: u64) -> Option<u64> {
+    if d.stable.is_none() {
+        d.raw = down
+        d.stable = .Some(down)
+        d.changed = now
+        return .None
+    }
+    if down != d.raw {
+        d.raw = down
+        d.changed = now
+    }
+    if d.stable != .Some(d.raw) && since(now,d.changed) >= 12000 {
+        d.stable = .Some(d.raw)
+        if d.raw { return .Some(d.changed) }
+    }
+    .None
+}
+
+pub struct Inputs {
+    left: Debouncer = Debouncer {}
+    right: Debouncer = Debouncer {}
+}
+
+pub fn Inputs.poll(mut keys: Inputs, mut c: Controls, mask: i32, now: u64) {
+    let a = keys.left.poll(mask & 1 != 0, now)
+    let b = keys.right.poll(mask & 2 != 0, now)
+    if a is .Some(t) {
+        if b is .Some(u) {
+            if u < t { c.press(false,u) }
+            c.press(true,t)
+            if u >= t { c.press(false,u) }
+        } else { c.press(true,t) }
+    } else if b is .Some(u) { c.press(false,u) }
+    c.tick(now,mask & 2 != 0)
+}
+
+test "pause, resume, lap and cap" {
+    let c = Controls {}
+    c.press(true, 0)
+    c.press(false, 1000000)
+    c.press(true, 2000000)
+    c.press(true, 9000000)
+    c.press(false, 10000000)
+    assert c.timer.lap == 2000000
+    assert c.timer.laps == 2
+    c.tick(limit()+7000000,false)
+    assert c.timer.elapsed(0) == limit()
+    assert !c.timer.running()
+}
+
+test "held at startup, bounce, original edge time" {
+    let d = Debouncer {}
+    assert d.poll(true,0).is_none()
+    assert d.poll(true,20000).is_none()
+    assert d.poll(false,30000).is_none()
+    assert d.poll(false,42000).is_none()
+    assert d.poll(true,44000).is_none()
+    assert d.poll(false,45000).is_none()
+    assert d.poll(true,46000).is_none()
+    assert d.poll(true,57999).is_none()
+    assert d.poll(true,58000) == .Some(46000)
+}
+
+test "two hold thresholds and waking" {
+    let c = Controls {}
+    c.press(false,0)
+    c.tick(600000,true)
+    assert c.screen == .Blackout
+    c.tick(1200000,true)
+    assert c.screen == .Battery
+    c.tick(1200001,false)
+    assert c.screen == .Sleep
+    c.press(true,1300000)
+    assert c.timer.running()
+}

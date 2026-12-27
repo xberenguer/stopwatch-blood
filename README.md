@@ -14,7 +14,7 @@ The working example is a two-button stopwatch for the round Waveshare ESP32-S3-T
 
 ### Is the firmware 100% Blood?
 
-**Yes. All 68 functions in the stopwatch image come from nine Blood files.** The [parser’s input list](native/src/parse.blood#L575-L595) names the seven packages. The first instruction after the ROM handoff, every register access and every pixel the watch draws come from Blood source. The watch links no hand-written assembly, C, Rust, operating system, C library or vendor SDK.
+**Yes. All 68 functions in the Blood watch image come from nine Blood files.** The [separate Rust benchmark](#blood-vs-rust), host tests and HTML viewer live outside this image. The [parser’s input list](native/src/parse.blood#L575-L595) names the seven packages. The first instruction after the ROM handoff, every register access and every pixel the watch draws come from Blood source. The watch links no hand-written assembly, C, Rust, operating system, C library or vendor SDK.
 
 This distinction matters for a language experiment. A project can use Blood to describe a user interface while relying on another language to initialize the display. Here Blood also configures the pins, programs the SPI controller and sends the pixels. If an SPI transfer times out, the [panel driver](source/firmware/panel/src/panel.blood#L226-L253) can replay that region by driving the pins directly.
 
@@ -71,13 +71,47 @@ The hardware panel has 466 × 466 pixels. The gray surround shows its circular b
 
 ## Blood vs Rust
 
-The [Rust 1.1.6 app](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/bin/stopwatch-app.bin) is 182,256 bytes. This watch image saves **170,832 bytes**, a **93.73% reduction**. The Rust file is an application for an existing bootloader. The Blood file boots directly from the ESP32-S3 ROM.
+**The matched Rust image is 1,472 bytes smaller than Blood.** Both direct-boot implementations fit in three 4 KiB flash sectors. Blood’s distinctive result is the complete development chain, from the compiler that selects each Xtensa instruction to the USB utility that verifies the write.
 
-![Firmware and display-buffer sizes. Blood uses 11,424 bytes for the firmware and 14,912 bytes for its display strip. Rust uses 182,256 bytes for the app and 434,312 bytes for a full framebuffer.](docs/footprint.svg)
+| Implementation | Image | Pixel buffer | Stored font | Test boundary |
+| --- | ---: | ---: | ---: | --- |
+| [Original Rust 1.1.6](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/bin/stopwatch-app.bin) | 182,256 B | 434,312 B | 47,259 B | Published app for the existing bootloader |
+| [Blood](source/firmware/release/src/main.blood) | 11,424 B | 14,912 B | 824 B | Direct boot, CPU tests and USB readback on the watch |
+| [Matched Rust](rust/README.md) | 9,952 B | 14,912 B | 824 B | Direct-boot layout and CPU tests, hardware untested |
+
+![Three firmware image sizes. The matched direct-boot pair is shown again on a common 12 KiB scale.](docs/footprint.svg)
+
+### Can Rust get this small with the same design?
+
+Yes. The [second Rust implementation](rust/main.rs) uses the same rounded face, narrow pixel buffer, direct register access, power policy, two SRAM segments and ESP image packager. The code runs without an OS, heap or vendor SDK. The compiler and linker differ. The Rust build uses the Espressif Rust toolchain with size optimization and GNU linking. Blood uses its own target compiler and linker.
+
+| Bytes in the direct-boot images | Blood | Matched Rust |
+| --- | ---: | ---: |
+| Instruction RAM including constants and alignment | 10,496 | 8,908 |
+| Data RAM loaded from the file | 844 | 968 |
+| Headers, padding, checksum and digest | 84 | 76 |
+| **Total** | **11,424** | **9,952** |
+
+Rust uses **12.89% fewer image bytes** in this pair. Its instruction segment saves 1,588 bytes. Its data segment adds 124 bytes, and its image framing saves 8. Both use the same 824-byte font. Rust also stores tables for register setup. The [machine-readable comparison](docs/comparison.json) gives the precise artifact hashes.
+
+<details>
+<summary><strong>How closely do the two direct-boot builds agree?</strong></summary>
+
+Both passed the same four [emulated CPU tests](testing/README.md). The controls matched 4,188 samples from the original Rust library. The renderer checks covered 4,022 strip selections, 47,259 decoded bytes, 41 rounded reference frames and 1,638 partial updates. The original raster artwork and the custom rounded face are distinct references.
+
+The Linux emulator maps instruction memory at a different address. Its adapter adjusts 40 Rust function pointers identified by relocation records. The Blood build needs no adjustments. Both keep their original instruction bytes. Compare the [Blood report](docs/blood-cpu.json) and [Rust report](docs/rust-cpu.json).
+
+The Rust drivers model the same hardware and sleep behavior. They have yet to run on a physical watch. The tests cannot establish equivalent boot reliability, SPI timing, wake behavior, battery life or clock accuracy. The [Rust benchmark](rust/README.md) is provided for offline comparison only.
+
+</details>
+
+### What explains the difference from the original Rust release?
+
+Blood saves **170,832 bytes**, or **93.73%**, against the original Rust file. The original file contains an application intended for a board with an existing bootloader. Both direct-boot files contain everything the ESP32-S3 ROM needs to start the watch.
 
 ### Is the Rust comparison fair?
 
-The first comparison measures two complete release files. The [verifier](testing/bytes.py) finds all five original assets inside the Rust binary, each exactly once in a distinct range. That makes it possible to separate the stored typeface from everything else.
+The original and Blood columns measure the two published files. The [verifier](testing/bytes.py) finds all five original assets inside the Rust binary, each exactly once in a distinct range. That makes it possible to separate the stored typeface from everything else.
 
 | Contents | Original Rust | Blood | Difference |
 | --- | ---: | ---: | ---: |
@@ -91,7 +125,7 @@ The first comparison measures two complete release files. The [verifier](testing
 
 ![The original Rust framebuffer holds 466 rows and the Blood renderer reuses 16. Both buffers are drawn at the same scale.](docs/memory.svg)
 
-The [Rust renderer](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/main.rs#L161-L174) keeps the entire screen in external PSRAM. Blood paints a strip **16 pixels wide**, sends it to the panel and reuses that memory. The pixel buffer is **419,400 bytes smaller**. The watch can draw without initializing external PSRAM.
+The [original Rust renderer](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/main.rs#L161-L174) keeps the entire screen in external PSRAM. Blood paints a strip **16 pixels wide**, sends it to the panel and reuses that memory. The pixel buffer is **419,400 bytes smaller**. The watch can draw without initializing external PSRAM.
 
 ### What changes when the last digit ticks?
 
@@ -133,12 +167,12 @@ The display buffer is only part of working memory. Blood also reserves 47,259 by
 | Hardware support | Drivers and a compiler specialized for this watch | Rust embedded libraries and the Xtensa toolchain |
 | Installation | Replaces the normal bootloader | Preserves the existing bootloader and writes the app slot |
 
-The size difference reflects these design choices as well as the language and compiler. The rounded face follows the original layout with its own strokes. Smaller files and buffers alone cannot establish battery life, clock accuracy or boot speed.
+The original Rust and Blood releases also differ when idle. The [original Rust implementation](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/idle.rs#L30-L67) uses GPIO interrupts. The direct-boot designs poll on USB and arm a periodic wake on battery to recheck power. Their idle current has yet to be measured. The rounded face follows the original layout with its own strokes. Smaller files and buffers alone cannot establish battery life, clock accuracy or boot speed.
 
 <details>
 <summary><strong>Compare the desktop builds</strong> · ARM64 Linux, same display and inputs</summary>
 
-These measurements cover two Linux ports on an Apple M4. Both used the same C host for timing, keyboard input and SDL3 presentation, the same five original font masks, and full link-time optimization. The fast profiles used optimization level 3. The small profiles used size optimization. Neither desktop executable runs on the watch.
+The [desktop benchmark](desktop/README.md) measures two Linux ports on an Apple M4. The scripts reproduce the offscreen tests. Window and first-frame figures come from separate sessions. Both used the same C host for timing, keyboard input and SDL3 presentation, the same five original font masks, and full link-time optimization. The fast profiles used optimization level 3. The small profiles used size optimization. Neither desktop executable runs on the watch.
 
 | Metric | Blood | Rust |
 | --- | ---: | ---: |
@@ -9214,6 +9248,8 @@ From a fresh checkout, run the complete firmware check with one command.
 ```sh
 ./verify
 ```
+
+To rebuild both direct-boot implementations, set `ESP_RUSTC` to the Xtensa Rust compiler and run **`./verify --compare`**. This checks the same four routines in both ELFs and generates [comparison.json](docs/comparison.json). See the [matched build requirements](rust/README.md) and [desktop test instructions](desktop/README.md).
 
 Use ARM64 Linux with Blood 0.0.22 and its host build tools, Bash, GNU coreutils, Git, Python 3.10+, Node.js 18+, a host Rust compiler with edition 2024 and let chains, the ESP32-S3 Xtensa GCC and binutils toolchain, and Linux user-mode QEMU for Xtensa. The commands need an executable temporary directory. No board or USB connection is required.
 
