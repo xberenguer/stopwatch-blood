@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="396" viewBox="0 0 1000 396" role="img" aria-labelledby="title desc">
+<title id="title">Pixel storage at two bytes per pixel</title>
+<desc id="desc">The Rust renderer stores a full 466 by 466 frame. Blood keeps one reusable 466 by 16 strip. Each filled area represents the allocated pixel buffer on the same scale. The separate 47,259 bytes of expanded Blood font masks are excluded.</desc>
+<rect width="1000" height="396" rx="12" fill="#13181e"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="44" font-size="27" fill="#f0b98c" font-weight="700">Rust</text>
+<text x="110" y="44" font-size="25" fill="#eef3f7" font-weight="700">Full framebuffer</text>
+<g transform="translate(32 72) scale(.4)">
+<rect width="466" height="466" fill="#19232c" stroke="#42525f" stroke-width="2.5"/>
+<rect width="466" height="466" fill="#f0b98c"/>
+<path d="M0 16h466M0 32h466M0 48h466M0 64h466M0 80h466M0 96h466M0 112h466M0 128h466M0 144h466M0 160h466M0 176h466M0 192h466M0 208h466M0 224h466M0 240h466M0 256h466M0 272h466M0 288h466M0 304h466M0 320h466M0 336h466M0 352h466M0 368h466M0 384h466M0 400h466M0 416h466M0 432h466M0 448h466M0 464h466" stroke="#13181e" stroke-opacity=".21" stroke-width="2"/>
+</g>
+<text x="243" y="116" font-size="31" fill="#f0b98c" font-weight="700">434,312 B</text>
+<text x="243" y="157" font-size="22" fill="#eef3f7" >466 × 466 pixels</text>
+<text x="243" y="190" font-size="21" fill="#b5c3ce" >2 bytes per pixel</text>
+<text x="243" y="236" font-size="21" fill="#b5c3ce" >External PSRAM</text>
+<text x="532" y="44" font-size="27" fill="#9bd7ff" font-weight="700">Blood</text>
+<text x="630" y="44" font-size="25" fill="#eef3f7" font-weight="700">Reusable strip</text>
+<g transform="translate(532 72) scale(.4)">
+<rect width="466" height="466" fill="#19232c" stroke="#42525f" stroke-width="2.5"/>
+<rect x="0" y="224" width="466" height="16" fill="#9bd7ff"/>
+<path d="M233 100v89m-15-15 15 15 15-15 M233 364v-89m-15 15 15-15 15 15" fill="none" stroke="#718390" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="743" y="116" font-size="31" fill="#9bd7ff" font-weight="700">14,912 B</text>
+<text x="743" y="157" font-size="22" fill="#eef3f7" >466 × 16 pixels</text>
+<text x="743" y="190" font-size="21" fill="#b5c3ce" >2 bytes per pixel</text>
+<text x="743" y="236" font-size="21" fill="#b5c3ce" >Internal SRAM</text>
+<path d="M500 25V260 M32 286H968" stroke="#36414a"/>
+<text x="500" y="326" font-size="25" fill="#eef3f7" font-weight="700" text-anchor="middle">419,400 fewer bytes of pixel storage  ·  96.57% less</text>
+<text x="500" y="365" font-size="21" fill="#b5c3ce" text-anchor="middle">The comparison excludes the 47,259 bytes Blood uses for expanded font masks.</text>
+</g></svg>

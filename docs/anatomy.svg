@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="664" viewBox="0 0 1000 664" role="img" aria-labelledby="title desc">
+<title id="title">Where the 11,424 firmware bytes go</title>
+<desc id="desc">Each row gives inclusive hexadecimal file offsets and total bytes, including alignment. Of 11,424 bytes, 84 wrap the ESP image, 844 load into data RAM and 10,496 load into instruction RAM. The first instruction begins at file offset 0x056C.</desc>
+<rect width="1000" height="664" rx="12" fill="#13181e"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="27" fill="#eef3f7" text-anchor="start" font-weight="700">release.bin · 11,424 bytes</text>
+<text x="968" y="43" font-size="22" fill="#b5c3ce" text-anchor="end">68 functions · 3,840 instructions</text>
+<rect x="32.0" y="68" width="2.6218" height="26" rx="0" fill="#f0b98c"/>
+<rect x="34.6218" y="68" width="67.5126" height="26" rx="0" fill="#779eb8"/>
+<rect x="102.1345" y="68" width="1.6387" height="26" rx="0" fill="#779eb8"/>
+<rect x="103.7731" y="68" width="0.6555" height="26" rx="0" fill="#f0b98c"/>
+<rect x="104.4286" y="68" width="41.2941" height="26" rx="0" fill="#9bd7ff"/>
+<rect x="145.7227" y="68" width="260.2185" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M145.7227 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="405.9412" y="68" width="19.0084" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M405.9412 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="424.9496" y="68" width="93.4034" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M424.9496 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="518.3529" y="68" width="133.3866" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M518.3529 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="651.7395" y="68" width="125.1933" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M651.7395 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="776.9328" y="68" width="73.4118" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M776.9328 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="850.3445" y="68" width="114.0504" height="26" rx="0" fill="#9bd7ff"/>
+<path d="M850.3445 68v26" fill="none" stroke="#13181e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="964.395" y="68" width="3.605" height="26" rx="0" fill="#f0b98c"/>
+<rect x="32" y="118" width="17" height="17" rx="3" fill="#f0b98c"/>
+<text x="60" y="134" font-size="21" fill="#eef3f7" text-anchor="start">ESP framing · 84 B</text>
+<rect x="340" y="118" width="17" height="17" rx="3" fill="#779eb8"/>
+<text x="368" y="134" font-size="21" fill="#eef3f7" text-anchor="start">Data RAM · 844 B</text>
+<rect x="632" y="118" width="17" height="17" rx="3" fill="#9bd7ff"/>
+<text x="660" y="134" font-size="21" fill="#eef3f7" text-anchor="start">Instruction RAM · 10,496 B</text>
+<path d="M32 160H968" fill="none" stroke="#36414a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="194" font-size="20" fill="#b5c3ce" text-anchor="start" font-weight="700">Hex offsets</text>
+<text x="220" y="194" font-size="20" fill="#b5c3ce" text-anchor="start" font-weight="700">Contents</text>
+<text x="570" y="194" font-size="20" fill="#b5c3ce" text-anchor="start" font-weight="700">Relative size</text>
+<text x="968" y="194" font-size="20" fill="#b5c3ce" text-anchor="end" font-weight="700">Bytes</text>
+<text x="32" y="228" font-size="20" fill="#f0b98c" text-anchor="start" font-family="ui-monospace, monospace">0000–001F</text>
+<text x="220" y="228" font-size="21" fill="#eef3f7" text-anchor="start">ESP header and data descriptor</text>
+<rect x="570" y="215" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="215" width="3.063" height="11" rx="0" fill="#f0b98c"/>
+<text x="968" y="228" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">32</text>
+<text x="32" y="259" font-size="20" fill="#779eb8" text-anchor="start" font-family="ui-monospace, monospace">0020–0357</text>
+<text x="220" y="259" font-size="21" fill="#eef3f7" text-anchor="start">Font metrics and strokes</text>
+<rect x="570" y="246" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="246" width="78.872" height="11" rx="0" fill="#779eb8"/>
+<text x="968" y="259" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">824</text>
+<text x="32" y="290" font-size="20" fill="#779eb8" text-anchor="start" font-family="ui-monospace, monospace">0358–036B</text>
+<text x="220" y="290" font-size="21" fill="#eef3f7" text-anchor="start">Digit redraw tables</text>
+<rect x="570" y="277" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="277" width="1.914" height="11" rx="0" fill="#779eb8"/>
+<text x="968" y="290" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">20</text>
+<text x="32" y="321" font-size="20" fill="#f0b98c" text-anchor="start" font-family="ui-monospace, monospace">036C–0373</text>
+<text x="220" y="321" font-size="21" fill="#eef3f7" text-anchor="start">Instruction RAM descriptor</text>
+<rect x="570" y="308" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="308" width="0.766" height="11" rx="0" fill="#f0b98c"/>
+<text x="968" y="321" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">8</text>
+<text x="32" y="352" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">0374–056B</text>
+<text x="220" y="352" font-size="21" fill="#eef3f7" text-anchor="start">126 shared constants</text>
+<rect x="570" y="339" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="339" width="48.242" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="352" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">504</text>
+<text x="32" y="383" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">056C–11D3</text>
+<text x="220" y="383" font-size="21" fill="#eef3f7" text-anchor="start">Startup and sleep</text>
+<rect x="570" y="370" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="370" width="304.0" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="383" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">3,176</text>
+<text x="32" y="414" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">11D4–12BB</text>
+<text x="220" y="414" font-size="21" fill="#eef3f7" text-anchor="start">Buttons and timer</text>
+<rect x="570" y="401" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="401" width="22.207" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="414" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">232</text>
+<text x="32" y="445" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">12BC–172F</text>
+<text x="220" y="445" font-size="21" fill="#eef3f7" text-anchor="start">Stopwatch logic</text>
+<rect x="570" y="432" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="432" width="109.118" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="445" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">1,140</text>
+<text x="32" y="476" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">1730–1D8B</text>
+<text x="220" y="476" font-size="21" fill="#eef3f7" text-anchor="start">Watch face</text>
+<rect x="570" y="463" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="463" width="155.829" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="476" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">1,628</text>
+<text x="32" y="507" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">1D8C–2383</text>
+<text x="220" y="507" font-size="21" fill="#eef3f7" text-anchor="start">AMOLED driver</text>
+<rect x="570" y="494" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="494" width="146.257" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="507" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">1,528</text>
+<text x="32" y="538" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">2384–2703</text>
+<text x="220" y="538" font-size="21" fill="#eef3f7" text-anchor="start">Battery</text>
+<rect x="570" y="525" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="525" width="85.763" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="538" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">896</text>
+<text x="32" y="569" font-size="20" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">2704–2C73</text>
+<text x="220" y="569" font-size="21" fill="#eef3f7" text-anchor="start">Font rasterizer</text>
+<rect x="570" y="556" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="556" width="133.239" height="11" rx="0" fill="#9bd7ff"/>
+<text x="968" y="569" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">1,392</text>
+<text x="32" y="600" font-size="20" fill="#f0b98c" text-anchor="start" font-family="ui-monospace, monospace">2C74–2C9F</text>
+<text x="220" y="600" font-size="21" fill="#eef3f7" text-anchor="start">Padding, checksum and digest</text>
+<rect x="570" y="587" width="304" height="11" rx="0" fill="#283540"/>
+<rect x="570" y="587" width="4.212" height="11" rx="0" fill="#f0b98c"/>
+<text x="968" y="600" font-size="21" fill="#eef3f7" text-anchor="end" font-family="ui-monospace, monospace">44</text>
+<path d="M32 619H968" fill="none" stroke="#36414a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="500" y="648" font-size="20" fill="#b5c3ce" text-anchor="middle">File ranges include both endpoints. Byte counts include alignment.</text>
+</g></svg>

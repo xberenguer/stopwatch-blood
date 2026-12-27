@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="568" viewBox="0 0 1000 568" role="img" aria-labelledby="title desc">
+<title id="title">From Blood source to a running watch</title>
+<desc id="desc">Blood 0.0.22 builds the host tools. The driver packs the font, compiles the watch packages to Xtensa code and writes the ESP image. The USB upgrade is optional. On reset the chip ROM loads two segments and jumps to blood_entry.</desc>
+<rect width="1000" height="568" rx="12" fill="#13181e"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="27" fill="#eef3f7" text-anchor="start" font-weight="700">Build on ARM64 Linux</text>
+<text x="968" y="43" font-size="22" fill="#b5c3ce" text-anchor="end">Blood 0.0.22 builds the host tools</text>
+<path d="M32 63H968" fill="none" stroke="#36414a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="97" font-size="20" fill="#b5c3ce" text-anchor="start" font-weight="700">Inputs</text>
+<text x="502" y="97" font-size="20" fill="#b5c3ce" text-anchor="middle" font-weight="700">Run by wbuild</text>
+<text x="690" y="97" font-size="20" fill="#b5c3ce" text-anchor="start" font-weight="700">Output</text>
+<text x="32" y="142" font-size="22" fill="#eef3f7" text-anchor="start">Font paths + glyph metrics</text>
+<path d="M339 134h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="405" y="112" width="194" height="44" rx="8" fill="#283540"/>
+<text x="502" y="142" font-size="23" fill="#9bd7ff" text-anchor="middle" font-weight="700" font-family="ui-monospace, monospace">fontpack</text>
+<path d="M630 134h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="690" y="142" font-size="22" fill="#eef3f7" text-anchor="start">824-byte font table</text>
+<text x="32" y="200" font-size="22" fill="#eef3f7" text-anchor="start">7 Blood packages + table</text>
+<path d="M339 192h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="405" y="170" width="194" height="44" rx="8" fill="#283540"/>
+<text x="502" y="200" font-size="23" fill="#9bd7ff" text-anchor="middle" font-weight="700" font-family="ui-monospace, monospace">native</text>
+<path d="M630 192h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="690" y="200" font-size="22" fill="#eef3f7" text-anchor="start">Xtensa code (ELF) + map</text>
+<text x="32" y="258" font-size="22" fill="#eef3f7" text-anchor="start">Two ELF load segments</text>
+<path d="M339 250h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="405" y="228" width="194" height="44" rx="8" fill="#283540"/>
+<text x="502" y="258" font-size="23" fill="#9bd7ff" text-anchor="middle" font-weight="700" font-family="ui-monospace, monospace">s3-pack</text>
+<path d="M630 250h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="690" y="258" font-size="22" fill="#eef3f7" text-anchor="start">release.bin · 11,424 bytes</text>
+<rect x="32" y="293" width="936" height="120" rx="10" fill="#19232c"/>
+<text x="56" y="333" font-size="23" fill="#eef3f7" text-anchor="start" font-weight="700">One GPIO read</text>
+<text x="56" y="372" font-size="21" fill="#9bd7ff" text-anchor="start" font-family="ui-monospace, monospace">Reg.read(0x6000403c)</text>
+<path d="M345 352h32m-8-8 8 8-8 8" fill="none" stroke="#9bd7ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="473" y="323" font-size="18" fill="#b5c3ce" text-anchor="middle" font-family="ui-monospace, monospace">0x11D7</text>
+<text x="473" y="356" font-size="25" fill="#f0b98c" text-anchor="middle" font-weight="700" font-family="ui-monospace, monospace">21 85 FC</text>
+<text x="473" y="389" font-size="21" fill="#eef3f7" text-anchor="middle">Load base</text>
+<text x="668" y="323" font-size="18" fill="#b5c3ce" text-anchor="middle" font-family="ui-monospace, monospace">0x11DA</text>
+<text x="668" y="356" font-size="25" fill="#f0b98c" text-anchor="middle" font-weight="700" font-family="ui-monospace, monospace">C0 20 00</text>
+<text x="668" y="389" font-size="21" fill="#eef3f7" text-anchor="middle">Barrier</text>
+<text x="860" y="323" font-size="18" fill="#b5c3ce" text-anchor="middle" font-family="ui-monospace, monospace">0x11DD</text>
+<text x="860" y="356" font-size="25" fill="#f0b98c" text-anchor="middle" font-weight="700" font-family="ui-monospace, monospace">28 F2</text>
+<text x="860" y="389" font-size="21" fill="#eef3f7" text-anchor="middle">Read pins</text>
+<text x="32" y="462" font-size="22" fill="#f0b98c" text-anchor="start" font-weight="700">Optional USB upgrade</text>
+<text x="307" y="462" font-size="21" fill="#eef3f7" text-anchor="start">s3-flash checks the board and verifies the ROM write by readback.</text>
+<path d="M32 489H968" fill="none" stroke="#36414a" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="532" font-size="22" fill="#9bd7ff" text-anchor="start" font-weight="700">ESP32-S3 reset</text>
+<text x="222" y="532" font-size="21" fill="#eef3f7" text-anchor="start">The ROM loads both segments and jumps to blood_entry at 0x403801F8.</text>
+</g></svg>

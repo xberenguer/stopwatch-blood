@@ -1,6 +1,8 @@
 # Stopwatch in Blood
 
-A two-button stopwatch for the round Waveshare ESP32-S3-Touch-AMOLED-1.75C. **100% of the stopwatch firmware source is written in Blood.** The entire bootable image fits in **11,424 bytes**.
+**A compiler, a firmware packager and a USB programmer, all written in [Blood](https://blood-lang.org/).** Follow one button press from a line of source to eight bytes of Xtensa machine code, then explore the other 11,416 bytes that make up the watch.
+
+The working example is a two-button stopwatch for the round Waveshare ESP32-S3-Touch-AMOLED-1.75C. It boots directly from the chip’s factory ROM. Its complete **11,424-byte** image includes the rounded typeface, display and battery drivers, timing logic and light sleep.
 
 [How it works](#from-blood-to-the-watch) · [Controls](#controls) · [Blood vs Rust](#blood-vs-rust) · [Inside the watch](#inside-the-watch) · [Firmware explorer](#firmware-explorer) · [Raw hex](#raw-hex) · [Toolchain](#toolchain) · [Reproduce](#reproduce-the-results) · [Verification](#verification) · [Build](#build)
 
@@ -10,31 +12,40 @@ A two-button stopwatch for the round Waveshare ESP32-S3-Touch-AMOLED-1.75C. **10
 
 ## From Blood to the watch
 
-There are two programs to explore here. The stopwatch draws a round face and measures elapsed time. A **compiler written in Blood** turns the watch source into Xtensa instructions for the ESP32-S3. A Blood packager builds the image the chip loads at reset.
+### Is the firmware 100% Blood?
 
-The watch compiler supports the subset of Blood used by these seven packages. The upstream Blood compiler builds the host tools on ARM64 Linux. Its full ownership and effect checks do not automatically carry over to the custom target compiler.
+**Yes. All 68 functions in the stopwatch image come from nine Blood files.** The [parser’s input list](native/src/parse.blood#L575-L595) names the seven packages. The first instruction after the ROM handoff, every register access and every pixel the watch draws come from Blood source. The watch links no hand-written assembly, C, Rust, operating system, C library or vendor SDK.
 
-<details>
-<summary><strong>Follow the build from the first source file to the first instruction</strong></summary>
+This distinction matters for a language experiment. A project can use Blood to describe a user interface while relying on another language to initialize the display. Here Blood also configures the pins, programs the SPI controller and sends the pixels. If an SPI transfer times out, the [panel driver](source/firmware/panel/src/panel.blood#L226-L253) can replay that region by driving the pins directly.
+
+### How does Blood build its own target?
+
+The upstream Blood compiler builds the development tools on ARM64 Linux. One of those tools is a [specialized compiler written in Blood](native/README.md). It handles the subset of the language used by the watch. It does not implement all the upstream compiler’s ownership and effect checks. The [host tools and independent tests](#toolchain) have separate dependencies.
+
+![The Blood build driver runs the font packer, Xtensa compiler and ESP image packager. The USB programmer can install the result on a provisioned device.](docs/pipeline.svg)
+
+### From source to silicon
+
+One compiler handles parsing through linking. The table follows the order in which it computes the layout and writes the final instructions. Open any step to read its implementation.
 
 | Step | What to look for in the source |
 | --- | --- |
-| [Build the tools](driver/src/main.blood#L60-L81) | The driver builds a font packer, a native compiler and an image writer. These three programs run on the computer. |
-| [Make the font](font/src/main.blood#L74-L95) | Read glyph dimensions and spacing, then combine them with the [stroke paths](font/src/paths.blood). The build checks all 824 bytes against the selected face. |
-| [Parse](native/src/parse.blood#L575-L595) | Read nine Blood files. Check the package manifests and build a tree of declarations and expressions. |
-| [Lower](native/src/lower.blood#L387-L398) | Turn expressions into operations. A hardware read becomes a memory operation. A normal function call retains its target name. |
-| [Optimize](native/src/optimize.blood#L121-L143) | Fold constants, remove unused values and look for peripheral addresses that can share a base. |
-| [Assign registers](native/src/alloc.blood#L16) | Find values needed after each instruction. Keep them in registers or save them on the stack across calls. |
-| [Choose instructions](native/src/select.blood#L9) | Convert operations to Xtensa instructions, using shorter forms when the registers and operands allow it. |
-| [Link](native/src/layout.blood#L7) | Lay out the constant pool and functions, expand long branches and resolve call destinations. |
-| [Encode](native/src/encode.blood#L77) | Write each instruction as two or three bytes. The [ELF writer](native/src/write_elf.blood#L34) describes the two regions to load into RAM. |
-| [Package](package/src/main.blood#L13-L35) | Add the ESP headers, checksum, padding and SHA-256 digest. The result is the complete 11,424-byte file. |
-| [Install on a provisioned watch](flash/README.md) | The Blood USB utility talks to the chip ROM. It checks a device-specific profile before any write and verifies the result afterward. |
-| [Start](source/firmware/release/src/main.blood#L158-L175) | At reset the factory ROM loads the segments and jumps to `0x403801F8`. The watch sets up its timer, samples both pins, expands the typeface and draws the first frame. |
+| [Blood build driver](driver/src/main.blood#L60-L81) | The driver builds a font packer, a native compiler and an image writer. These three programs run on the computer. |
+| [Blood font packer](font/src/main.blood#L74-L95) | Read glyph dimensions and spacing, then combine them with the [stroke paths](font/src/paths.blood). The build checks all 824 bytes against the selected face. |
+| [Blood parser](native/src/parse.blood#L575-L595) | Read nine Blood files. Check the package manifests and build a tree of declarations and expressions. |
+| [Blood lowerer](native/src/lower.blood#L387-L398) | Turn expressions into operations. A hardware read becomes a memory operation. A normal function call retains its target name. |
+| [Blood optimizer](native/src/optimize.blood#L121-L143) | Fold constants, remove unused values and look for peripheral addresses that can share a base. |
+| [Blood register allocator](native/src/alloc.blood#L16) | Find values needed after each instruction. Keep them in registers or save them on the stack across calls. |
+| [Blood instruction selector](native/src/select.blood#L9) | Convert operations to Xtensa instructions, using shorter forms when the registers and operands allow it. |
+| [Blood linker](native/src/layout.blood#L7) | Lay out the constant pool and functions, expand long branches and resolve call destinations. |
+| [Blood Xtensa encoder and ELF writer](native/src/encode.blood#L77) | Write each instruction as two or three bytes. The [ELF writer](native/src/write_elf.blood#L34) describes the two regions to load into RAM. |
+| [Blood firmware packager](package/src/main.blood#L13-L35) | Add the ESP headers, checksum, padding and SHA-256 digest. The result is the complete 11,424-byte file. |
+| [Blood USB programmer](flash/README.md) | The Blood USB utility talks to the chip ROM. It checks a device-specific profile before any write and verifies the result afterward. |
+| [ESP32-S3 startup](source/firmware/release/src/main.blood#L158-L175) | At reset the factory ROM loads the segments and jumps to `0x403801F8`. The watch sets up its timer, samples both pins, expands the typeface and draws the first frame. |
 
 The firmware runs from SRAM. The source files, ELF metadata, symbol map, compiler and USB utility stay on the computer.
 
-</details>
+**Who writes to flash?** The [Blood USB programmer](flash/src/program.blood#L9) checks the target and the existing installation. It sends twelve 1,024-byte packets to Espressif’s ROM and checks the result by readback. The ROM performs the flash operation. At reset it loads 844 bytes of data and 10,496 bytes of instruction memory, then hands control to the watch.
 
 **Board support.** This is a direct-boot image for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. It replaces the usual bootloader at offset zero. The USB tool supports upgrades on previously verified installations only. A new board requires a separate provisioning procedure. All the [verification steps](#reproduce-the-results) run without a board.
 
@@ -64,10 +75,34 @@ The [Rust 1.1.6 app](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa
 
 ![Firmware and display-buffer sizes. Blood uses 11,424 bytes for the firmware and 14,912 bytes for its display strip. Rust uses 182,256 bytes for the app and 434,312 bytes for a full framebuffer.](docs/footprint.svg)
 
-The more interesting difference is **what the watch keeps in memory**. The [Rust renderer](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/main.rs#L161-L174) keeps the entire screen in external PSRAM. Blood paints a strip **16 pixels wide**, sends it to the panel and reuses that memory. The pixel buffer is **419,400 bytes smaller**. The watch can draw without initializing external PSRAM.
+### Is the Rust comparison fair?
+
+The first comparison measures two complete release files. The [verifier](testing/bytes.py) finds all five original assets inside the Rust binary, each exactly once in a distinct range. That makes it possible to separate the stored typeface from everything else.
+
+| Contents | Original Rust | Blood | Difference |
+| --- | ---: | ---: | ---: |
+| Stored font data | 47,259 B | 824 B | 46,435 B |
+| Everything else in the image | 134,997 B | 10,600 B | 124,397 B |
+| **Total** | **182,256 B** | **11,424 B** | **170,832 B** |
+
+**Stored font data accounts for 27.18% of the gap.** This measures the difference between embedded assets. Blood spends some of those savings on code to draw the glyphs. The remaining difference includes drivers, startup, library choices, compiler output and the two image layouts. A release-to-release comparison cannot isolate the effect of language choice.
+
+### How much memory does a redraw need?
+
+![The original Rust framebuffer holds 466 rows and the Blood renderer reuses 16. Both buffers are drawn at the same scale.](docs/memory.svg)
+
+The [Rust renderer](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/main.rs#L161-L174) keeps the entire screen in external PSRAM. Blood paints a strip **16 pixels wide**, sends it to the panel and reuses that memory. The pixel buffer is **419,400 bytes smaller**. The watch can draw without initializing external PSRAM.
+
+### What changes when the last digit ticks?
+
+![A slowed replay of 01:23.45 becoming 01:23.47. Four regions move from controller memory to the rotated watch face.](docs/redraw.gif)
+
+The [renderer](source/firmware/roundtiles/src/main.blood#L59-L75) chooses strips 21 through 24. Each transfer covers 102 × 16 pixels. The display rotates the controller coordinates by a quarter turn relative to the upright watch. In this slowed replay, **926 pixel values change**. Sending those four rectangles also transfers 5,602 unchanged pixels, for a total of **13,056 pixel bytes** before commands.
+
+The original [Rust display driver](https://github.com/xberenguer/stopwatch/blob/4c846ae567f5aa6c38b00ee2beea99830cd27c75/firmware/src/panel.rs#L64-L113) also skips unchanged bands and polls buttons during transfers. The buffer comparison establishes a memory saving. The animation illustrates one Blood update without measuring physical bus speed.
 
 <details>
-<summary><strong>Follow a change in the hundredths digit</strong></summary>
+<summary><strong>Decode the strip selection table</strong></summary>
 
 A 466 × 466 display at two bytes per pixel takes 434,312 bytes for a full frame. A strip takes 466 × 16 × 2 = 14,912 bytes. The [tile definition](source/firmware/roundtiles/src/main.blood#L3-L10) shows the exact allocation.
 
@@ -117,7 +152,7 @@ These measurements cover two Linux ports on an Apple M4. Both used the same C ho
 
 These are three different tests. The control loop excludes input and debouncing. Panel draws include incremental updates and exclude SDL presentation. First frame measures the time from process launch through the first submission to the window system.
 
-The fast Blood build spent **20.7% less time** drawing a panel. The small Rust build took less time per control step. Both fast builds sustained about 50 updates per second. Their median first frames were only 0.25 ms apart, with overlapping timing ranges. The desktop tests matched 3,396 control states, 109 full display buffers and six reference views per build.
+The fast Blood build spent **20.7% less time** drawing a panel. The small Rust build took less time per control step. Both fast builds sustained the requested 50 updates per second. The host paced updates every 20 ms. Maximum throughput remains unmeasured. Their median first frames were only 0.25 ms apart, with overlapping timing ranges. The desktop tests matched 3,396 control states, 109 full display buffers and six reference views per build.
 
 | Fast build with a running window | Blood | Rust |
 | --- | ---: | ---: |
@@ -128,6 +163,26 @@ The fast Blood build spent **20.7% less time** drawing a panel. The small Rust b
 Each window ran for two short sessions. The shared display stack accounts for much of that memory. All 168 desktop timer readings agreed with the supplied microsecond timestamps. Across eight ten-second runs, the largest difference from the raw system clock was 2.473 µs. Both clocks are on the same machine, so this test cannot measure long-term drift against an external reference.
 
 </details>
+
+### What fits into 824 bytes?
+
+**The 824 bytes store the typeface.** One zero takes 51 bytes. Its first byte, `19` in hexadecimal, announces 25 points. The next two bytes move the pen to the orange dot. The remaining points draw 24 connected segments, ending where the stroke began.
+
+![Actual zero path, starting at offset 00E7. Twenty-five coordinate pairs become the large 45 by 58 pixel digit.](docs/font.svg)
+
+The right panel enlarges the actual 45 × 58 mask. The [stroke routine](source/standard/src/main.blood#L15) measures the distance from each pixel to the path. Partial coverage at the edge produces intermediate shades, so the face stays smooth at watch scale.
+
+| What the watch needs | Bytes | Where |
+| --- | ---: | --- |
+| Glyph metrics | 199 | Image data |
+| Character paths | 625 | Image data |
+| **Stored typeface** | **824** | **Included once in the firmware** |
+| `stroke` rasterizer | 976 | Function region at `2704–2AD3` |
+| `inflate_masks` decoder | 416 | Function region at `2AD4–2C73` |
+| **Stored typeface and dedicated function regions** | **2,216** | **Includes function alignment** |
+| Expanded masks | 47,259 | Working RAM at startup |
+
+The 2,216-byte subtotal includes the 824 bytes above. It excludes shared constants, general text layout and display transfers. The decoded masks stay in RAM to avoid repeating this work for each frame.
 
 ## Inside the watch
 
@@ -328,6 +383,10 @@ Four offset bits hold at most 15 words. Each word occupies four bytes, so 60 is 
 </details>
 
 ### Where the bytes go
+
+![All thirteen ranges of release.bin in file order, including descriptors, constants, function alignment and the checksum.](docs/anatomy.svg)
+
+The map groups each function with its alignment bytes. The table below separates the instructions from the padding.
 
 | Contents | Bytes | Purpose |
 | --- | ---: | --- |
